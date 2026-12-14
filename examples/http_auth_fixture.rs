@@ -82,32 +82,35 @@ mod fixture {
     }
     pub async fn run() {
         let path = std::env::var("AUTH_TEST_DB").expect("test database path");
+        let route_prices = std::env::var_os("AUTH_TEST_ROUTE_PRICES").is_some();
         let mut app = MessageBox::open(&path, Arc::new(Free), Limits::default())
             .await
             .unwrap();
         let owner = Identity::from_verified_key(&key(&secret(2))).unwrap();
         let other = Identity::from_verified_key(&key(&secret(4))).unwrap();
-        assert_eq!(
-            app.handle(
-                "/registerDevice",
-                Some(&owner),
-                &json!({"fcmToken":"client-secret-token","platform":"web"})
-            )
-            .await
-            .status,
-            200
-        );
-        assert_eq!(
-            app.handle(
-                "/registerDevice",
-                Some(&other),
-                &json!({"fcmToken":"other-secret-token"})
-            )
-            .await
-            .status,
-            200
-        );
-        assert_eq!(app.handle("/sendMessage",Some(&other),&json!({"message":{"recipient":key(&secret(2)),"messageBox":"inbox","messageId":"sdk-message-1","body":"hello from test"}})).await.status,200);
+        if !route_prices {
+            assert_eq!(
+                app.handle(
+                    "/registerDevice",
+                    Some(&owner),
+                    &json!({"fcmToken":"client-secret-token","platform":"web"})
+                )
+                .await
+                .status,
+                200
+            );
+            assert_eq!(
+                app.handle(
+                    "/registerDevice",
+                    Some(&other),
+                    &json!({"fcmToken":"other-secret-token"})
+                )
+                .await
+                .status,
+                200
+            );
+            assert_eq!(app.handle("/sendMessage",Some(&other),&json!({"message":{"recipient":key(&secret(2)),"messageBox":"inbox","messageId":"sdk-message-1","body":"hello from test"}})).await.status,200);
+        }
         let store = SqliteAuthSessionStore::open(&path, AuthStoreOptions::default())
             .await
             .unwrap();
@@ -124,6 +127,11 @@ mod fixture {
                         .await;
                     assert_eq!(result.status, 200);
                     let wallet = FixtureWallet::new(secret(3), owner.clone());
+                    let wallet = if route_prices {
+                        wallet.with_route_prices()
+                    } else {
+                        wallet
+                    };
                     let replay = SqlitePaymentReplayStore::open(&path, ReplayRetention::Forever)
                         .await
                         .unwrap();

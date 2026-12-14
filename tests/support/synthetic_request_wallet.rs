@@ -17,6 +17,7 @@ pub struct FixtureWallet {
     key: SecretKey,
     sender: Identity,
     calls: AtomicUsize,
+    route_prices: bool,
 }
 
 impl FixtureWallet {
@@ -26,7 +27,14 @@ impl FixtureWallet {
             key,
             sender,
             calls: AtomicUsize::new(0),
+            route_prices: false,
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn with_route_prices(mut self) -> Self {
+        self.route_prices = true;
+        self
     }
 
     pub fn calls(&self) -> usize {
@@ -73,7 +81,11 @@ impl PaymentWallet for FixtureWallet {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(output.satoshis, 55);
+        if self.route_prices {
+            assert!(matches!(output.satoshis, 50 | 55 | 61));
+        } else {
+            assert_eq!(output.satoshis, 55);
+        }
         assert_eq!(
             hex::encode(&output.script),
             format!("76a914{}88ac", hex::encode(hash))
