@@ -48,6 +48,7 @@ pub mod recipient_payment;
 pub mod regular_bump;
 pub mod resource_config;
 pub mod runtime_config;
+pub mod runtime_pricing;
 pub mod runtime_resources;
 mod server_fees;
 pub mod transaction_frame;

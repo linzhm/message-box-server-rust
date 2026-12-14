@@ -109,6 +109,9 @@ impl RoutingPrefix {
         }
         Ok(Self(value.to_owned()))
     }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
     pub fn strip<'a>(&self, path: &'a str) -> Option<&'a str> {
         let remaining = path.strip_prefix(&self.0)?;
         remaining.starts_with('/').then_some(remaining)

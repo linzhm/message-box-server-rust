@@ -16,9 +16,12 @@ mod fixture {
         http_auth::HttpAuthAdapter,
         http_stream::handle_http_stream,
         local_auth_wallet::LocalAuthWallet,
-        payment_challenge::RequestPaymentGate,
+        payment_challenge::{AuthenticatedRequestPayments, RequestPaymentGate},
         payment_replay::{ReplayRetention, SqlitePaymentReplayStore},
         recipient_payment::{RecipientPaymentVerifier, RecipientVerificationError},
+        resource_config::{EnvironmentSnapshot, ResourceConfig},
+        runtime_config::RuntimeConfig,
+        runtime_resources::RuntimeResources,
     };
     use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc};
     struct Free;
@@ -42,9 +45,6 @@ mod fixture {
             })
         }
     }
-    type FixtureGate =
-        RequestPaymentGate<FixtureWallet, SqlitePaymentReplayStore, fn(&str, &str, &Value) -> u64>;
-
     fn fixture_price(_: &str, path: &str, fields: &Value) -> u64 {
         if path == "/sendMessage"
             || (path == "/listMessages" && fields["messageBox"] == "request-payment")
@@ -59,7 +59,7 @@ mod fixture {
         app: MessageBox,
         wallet: LocalAuthWallet,
         store: SqliteAuthSessionStore,
-        payments: Option<FixtureGate>,
+        payments: Option<Box<dyn AuthenticatedRequestPayments + Send>>,
     }
     async fn handle(
         req: Request<Incoming>,
@@ -67,7 +67,7 @@ mod fixture {
     ) -> Result<Response<Full<Bytes>>, Infallible> {
         let mut adapter = HttpAuthAdapter::new(&state.app, &state.wallet, &state.store);
         if let Some(payments) = &state.payments {
-            adapter = adapter.with_request_payments(payments);
+            adapter = adapter.with_request_payments(payments.as_ref());
         }
         let result = handle_http_stream(&adapter, req).await;
         let (parts, body) = result.into_parts();
@@ -104,33 +104,64 @@ mod fixture {
         let store = SqliteAuthSessionStore::open(&path, AuthStoreOptions::default())
             .await
             .unwrap();
-        let payments = match std::env::var("AUTH_TEST_REQUEST_PAYMENT").ok().as_deref() {
-            Some(mode @ ("header" | "multipart")) => {
-                app = app.with_recipient_payment_verifier(Arc::new(SyntheticRecipient));
-                let result = app
-                    .handle(
-                        "/permissions/set",
-                        Some(&other),
-                        &json!({"messageBox":"paidbox","recipientFee":19}),
-                    )
-                    .await;
-                assert_eq!(result.status, 200);
-                let gate = RequestPaymentGate::new(
-                    FixtureWallet::new(secret(3), owner.clone()),
-                    SqlitePaymentReplayStore::open(&path, ReplayRetention::Forever)
+        let payments: Option<Box<dyn AuthenticatedRequestPayments + Send>> =
+            match std::env::var("AUTH_TEST_REQUEST_PAYMENT").ok().as_deref() {
+                Some(mode @ ("header" | "multipart" | "runtime-header" | "runtime-multipart")) => {
+                    app = app.with_recipient_payment_verifier(Arc::new(SyntheticRecipient));
+                    let result = app
+                        .handle(
+                            "/permissions/set",
+                            Some(&other),
+                            &json!({"messageBox":"paidbox","recipientFee":19}),
+                        )
+                        .await;
+                    assert_eq!(result.status, 200);
+                    let wallet = FixtureWallet::new(secret(3), owner.clone());
+                    let replay = SqlitePaymentReplayStore::open(&path, ReplayRetention::Forever)
                         .await
-                        .unwrap(),
-                    fixture_price as fn(&str, &str, &Value) -> u64,
-                );
-                Some(if mode == "multipart" {
-                    gate.with_multipart()
-                } else {
-                    gate
-                })
-            }
-            Some(_) => panic!("expected header or multipart test mode"),
-            None => None,
-        };
+                        .unwrap();
+                    if mode.starts_with("runtime-") {
+                        let env = EnvironmentSnapshot::from([
+                            ("MESSAGE_BOX_MONETIZATION_ENABLED".into(), "true".into()),
+                            (
+                                "MESSAGE_BOX_ENABLE_PAYMENT_MULTIPART".into(),
+                                mode.ends_with("multipart").to_string(),
+                            ),
+                        ]);
+                        let resources =
+                            RuntimeResources::new(ResourceConfig::from_snapshot(&env).unwrap())
+                                .unwrap();
+                        let config = RuntimeConfig::parse_with_environment(
+                            &json!({
+                                "bind": "127.0.0.1:0", "dataDir": "/unused",
+                                "identityKeyFile": "/unused/no-auth-identity-file",
+                                "pricingMode": "ts-table",
+                            }),
+                            &env,
+                        )
+                        .unwrap();
+                        config
+                            .bind_request_payment_wallet(Some(wallet), replay, resources)
+                            .unwrap()
+                            .map(|gate| {
+                                Box::new(gate) as Box<dyn AuthenticatedRequestPayments + Send>
+                            })
+                    } else {
+                        let gate = RequestPaymentGate::new(
+                            wallet,
+                            replay,
+                            fixture_price as fn(&str, &str, &Value) -> u64,
+                        );
+                        Some(Box::new(if mode == "multipart" {
+                            gate.with_multipart()
+                        } else {
+                            gate
+                        }))
+                    }
+                }
+                Some(_) => panic!("expected a paid test mode"),
+                None => None,
+            };
         let state = Arc::new(State {
             app,
             wallet: LocalAuthWallet::new(secret(3)),
