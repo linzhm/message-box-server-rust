@@ -3,7 +3,7 @@
 //! Parsing does not validate BUMP indexes, Atomic membership or dependency
 //! closure, real block roots, scripts, spendability, wallet state, replay, or
 //! payment. Many SDK-supported BUMPs and BEEF forms remain unsupported. The
-//! caller must bound input size, and the HTTP adapter does not use this module.
+//! caller must bound input size and separately verify the original transaction.
 use crate::{
     compact_size::decode_unsigned_compact_size,
     regular_bump::{RegularBump, inspect_regular_bump_prefix},

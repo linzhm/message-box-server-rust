@@ -223,12 +223,12 @@ from an unverified request field or header.
 Implement `DeliveryPolicy` from authoritative server fee/admission state.
 `Decision::Free` must mean the adapter's requirements are satisfied without
 payment. Stored recipient permissions apply independently. `PaymentRequired`
-from either policy refuses the request with 501.
+from the host policy refuses the request with 501.
 For quotes and send admission, `DeliveryPolicy::delivery_fee` must provide an
 authoritative per-box server fee; its default implementation fails closed. A
-positive fee prevents delivery until payment support exists. Existing policy
-adapters must implement this method even for free delivery. This does not process
-or accept a payment. BRC-105 middleware is not implemented.
+positive operator fee prevents delivery. Existing policy adapters must implement
+this method even for free delivery. An embedding host can opt into the
+[single-recipient fee path](docs/RECIPIENT_PAYMENT.md) for a zero operator fee.
 For the narrow `http_auth` adapter, the caller must cap request streams before
 buffering, provide a trusted wallet, enforce edge controls and TLS, and manage
 maintenance. Other HTTP routes and general request forms are not implemented.
