@@ -340,7 +340,7 @@ impl MessageBox {
             resources: None,
         })
     }
-    /// Enable verified single-recipient body payments at zero operator fee.
+    /// Enable verified recipient-only body payments at zero operator fee.
     pub fn with_recipient_payment_verifier(
         mut self,
         verifier: Arc<dyn recipient_payment::RecipientPaymentVerifier>,
@@ -484,7 +484,7 @@ impl MessageBox {
         };
         let mut blocked = vec![];
         let mut policy_requires_payment = false;
-        let mut recipient_fee = 0;
+        let mut recipient_fees = Vec::new();
         for recipient in &message.recipients {
             let server_decision = self
                 .policy
@@ -503,7 +503,9 @@ impl MessageBox {
                 blocked.push(recipient.clone());
             }
             policy_requires_payment |= server_decision == Decision::PaymentRequired;
-            recipient_fee = recipient_fee.max(fee);
+            if fee > 0 {
+                recipient_fees.push((recipient.clone(), fee as u64));
+            }
         }
         if !blocked.is_empty() {
             let mut error = ApiResponse::error(
@@ -530,22 +532,18 @@ impl MessageBox {
         };
         let payment = match self.recipient_verifier.as_deref() {
             Some(verifier)
-                if recipient_fee > 0
-                    && delivery_fee == 0
-                    && !policy_requires_payment
-                    && message.recipients.len() == 1 =>
+                if !recipient_fees.is_empty() && delivery_fee == 0 && !policy_requires_payment =>
             {
                 Some(
                     recipient_payment::RecipientPayment::prepare(
                         supplied_payment,
-                        &message.recipients,
-                        recipient_fee as u64,
+                        &recipient_fees,
                         verifier,
                     )
                     .await?,
                 )
             }
-            _ if recipient_fee > 0
+            _ if !recipient_fees.is_empty()
                 || delivery_fee > 0
                 || policy_requires_payment
                 || supplied_payment.is_some() =>
@@ -556,12 +554,27 @@ impl MessageBox {
             }
             _ => None,
         };
-        let mut body = json!({"message":message.body});
-        if let Some(payment) = &payment {
-            body["payment"] = payment.envelope.clone();
-        }
-        let body = body.to_string();
-        let body_bytes = i64::try_from(body.len()).map_err(|_| internal("send"))?;
+        let free_body = json!({"message":message.body}).to_string();
+        let stored_body = |recipient: &str| {
+            payment
+                .as_ref()
+                .and_then(|payment| payment.envelope_for(recipient))
+                .map_or(std::borrow::Cow::Borrowed(free_body.as_str()), |payment| {
+                    std::borrow::Cow::Owned(
+                        json!({"message":message.body,"payment":payment}).to_string(),
+                    )
+                })
+        };
+        let body_sizes = message
+            .recipients
+            .iter()
+            .map(|recipient| {
+                i64::try_from(stored_body(recipient).len()).map_err(|_| internal("send"))
+            })
+            .collect::<ApiResult<Vec<_>>>()?;
+        let total_body_bytes = body_sizes.iter().try_fold(0_i64, |total, size| {
+            total.checked_add(*size).ok_or_else(|| internal("send"))
+        })?;
         let now = Utc::now();
         let now_ms = now.timestamp_millis();
         let expires = match &self.resources {
@@ -586,14 +599,14 @@ impl MessageBox {
             count,
             bytes,
             message.recipients.len() as i64,
-            body_bytes
-                .checked_mul(i64::try_from(message.recipients.len()).map_err(|_| internal("send"))?)
-                .ok_or_else(|| internal("send"))?,
+            total_body_bytes,
             self.limits.max_sender_messages,
             self.limits.max_sender_bytes,
             true,
         )?;
-        for (recipient, message_id) in message.recipients.iter().zip(&message.ids) {
+        for ((recipient, message_id), body_bytes) in
+            message.recipients.iter().zip(&message.ids).zip(body_sizes)
+        {
             let (count,bytes): (i64,i64) = sqlx::query_as("SELECT COUNT(*), COALESCE(SUM(body_bytes),0) FROM messages WHERE recipient=? AND (expires_at IS NULL OR expires_at>?)")
                 .bind(recipient).bind(now_ms).fetch_one(&mut *tx).await.map_err(|_| internal("send"))?;
             quota(
@@ -605,8 +618,9 @@ impl MessageBox {
                 self.limits.max_inbox_bytes,
                 false,
             )?;
+            let body = stored_body(recipient);
             let result = sqlx::query("INSERT INTO messages(message_id, recipient, sender, message_box, body, body_bytes, created_at, expires_at) VALUES(?,?,?,?,?,?,?,?)")
-                .bind(message_id).bind(recipient).bind(sender.as_str()).bind(&message.message_box).bind(&body).bind(body_bytes).bind(&created_at).bind(expires)
+                .bind(message_id).bind(recipient).bind(sender.as_str()).bind(&message.message_box).bind(body.as_ref()).bind(body_bytes).bind(&created_at).bind(expires)
                 .execute(&mut *tx).await;
             if let Err(error) = result {
                 if error

@@ -1,4 +1,4 @@
-//! Embedded single-recipient legacy body payments at zero operator fee.
+//! Embedded recipient-only legacy body payments at zero operator fee.
 use crate::{
     ApiResponse, ApiResult, Identity,
     legacy_delivery_amount::ordinary_payment_subject,
@@ -8,7 +8,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::{Sqlite, Transaction};
-use std::{future::Future, pin::Pin};
+use std::{collections::HashMap, future::Future, pin::Pin};
 
 /// Trusted verifier of the original recipient payment against applicable chain
 /// state. Script and fee checks are also required and run in the MessageBox core.
@@ -24,14 +24,14 @@ pub struct RecipientVerificationError;
 
 pub(crate) struct RecipientPayment {
     transaction_id: String,
-    pub envelope: Value,
+    envelope: Value,
+    outputs_by_recipient: HashMap<String, [Value; 1]>,
 }
 
 impl RecipientPayment {
     pub(crate) async fn prepare(
         payment: Option<&Value>,
-        recipients: &[String],
-        fee: u64,
+        fees: &[(String, u64)],
         verifier: &dyn RecipientPaymentVerifier,
     ) -> ApiResult<Self> {
         let payment = payment.ok_or_else(|| {
@@ -53,7 +53,7 @@ impl RecipientPayment {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err(invalid_data());
         }
-        if outputs.len() > 1 {
+        if outputs.len() > fees.len() {
             return Err(crate::unsupported_payment(
                 "Only one output per fee is supported.",
             ));
@@ -84,28 +84,45 @@ impl RecipientPayment {
                 output["outputIndex"] = json!(index as u64);
             }
         }
-        allocate_recipient_outputs(&outputs, recipients).map_err(|error| {
+        let recipients = fees
+            .iter()
+            .map(|(recipient, _)| recipient.clone())
+            .collect::<Vec<_>>();
+        let allocation = allocate_recipient_outputs(&outputs, &recipients).map_err(|error| {
             ApiResponse::error(
                 400,
                 error.code().unwrap_or("ERR_INVALID_RECIPIENT_PAYMENT"),
-                "Expected one recipient payment output.",
+                "Expected one payment output for each paid recipient.",
             )
         })?;
-        let recipient = Identity::from_verified_key(&recipients[0]).map_err(|_| invalid_data())?;
-        inspect_recipient_outputs(
-            &subject.outputs,
-            &[RecipientGroup {
-                recipient: &recipient,
-                fee,
-                outputs: &outputs,
-            }],
-            None,
-        )
-        .map_err(|error| {
+        let allocated_outputs = allocation
+            .into_iter()
+            .map(|indices| match indices.as_slice() {
+                [index] => Ok([outputs[*index].clone()]),
+                _ => Err(crate::unsupported_payment(
+                    "Only one output per fee is supported.",
+                )),
+            })
+            .collect::<ApiResult<Vec<_>>>()?;
+        let identities = recipients
+            .iter()
+            .map(|recipient| Identity::from_verified_key(recipient).map_err(|_| invalid_data()))
+            .collect::<ApiResult<Vec<_>>>()?;
+        let groups = identities
+            .iter()
+            .zip(fees)
+            .zip(&allocated_outputs)
+            .map(|((recipient, (_, fee)), outputs)| RecipientGroup {
+                recipient,
+                fee: *fee,
+                outputs,
+            })
+            .collect::<Vec<_>>();
+        inspect_recipient_outputs(&subject.outputs, &groups, None).map_err(|error| {
             ApiResponse::error(
                 400,
                 error.code().unwrap_or("ERR_INVALID_RECIPIENT_PAYMENT"),
-                format!("Invalid payment output for {}.", recipient.as_str()),
+                "Invalid recipient payment output.",
             )
         })?;
         let verified = verifier.verify(&tx).await.map_err(|_| {
@@ -125,13 +142,21 @@ impl RecipientPayment {
         let mut envelope = payment.clone();
         if let Some(fields) = envelope.as_object_mut() {
             fields.remove("transactionId");
+            fields.remove("outputs");
         }
         envelope["tx"] = json!(tx);
-        envelope["outputs"] = json!(outputs);
         Ok(Self {
             transaction_id: subject.txid,
             envelope,
+            outputs_by_recipient: recipients.into_iter().zip(allocated_outputs).collect(),
         })
+    }
+
+    pub(crate) fn envelope_for(&self, recipient: &str) -> Option<Value> {
+        let outputs = self.outputs_by_recipient.get(recipient)?;
+        let mut envelope = self.envelope.clone();
+        envelope["outputs"] = json!(outputs);
+        Some(envelope)
     }
 
     pub(crate) async fn claim(&self, transaction: &mut Transaction<'_, Sqlite>) -> ApiResult<()> {
