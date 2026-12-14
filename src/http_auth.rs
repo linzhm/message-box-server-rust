@@ -12,6 +12,8 @@ use crate::{
     http_canonical::{
         JsonError, parse_json, query_fields, signed_headers, signed_json_body, valid_auth_body,
     },
+    payment_challenge::{AuthenticatedRequestPayments, PaymentDecision, PricedRequest},
+    payment_multipart,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::{
@@ -107,6 +109,9 @@ impl RoutingPrefix {
         }
         Ok(Self(value.to_owned()))
     }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
     pub fn strip<'a>(&self, path: &'a str) -> Option<&'a str> {
         let remaining = path.strip_prefix(&self.0)?;
         remaining.starts_with('/').then_some(remaining)
@@ -116,6 +121,7 @@ pub struct HttpAuthAdapter<'a, W, S> {
     app: &'a MessageBox,
     responder: AuthResponder<'a, W, S>,
     routing_prefix: Option<&'a RoutingPrefix>,
+    payments: Option<&'a dyn AuthenticatedRequestPayments>,
 }
 impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
     pub fn new(app: &'a MessageBox, wallet: &'a W, store: &'a S) -> Self {
@@ -123,10 +129,18 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
             app,
             responder: AuthResponder::new(wallet, store),
             routing_prefix: None,
+            payments: None,
         }
     }
     pub fn with_routing_prefix(mut self, prefix: &'a RoutingPrefix) -> Self {
         self.routing_prefix = Some(prefix);
+        self
+    }
+    /// Configure an explicit BRC-105 gate. It owns pricing and wallet acceptance.
+    /// When enabled, the application still enforces its recipient fees, while
+    /// relying on the request gate for the operator's fees.
+    pub fn with_request_payments(mut self, payments: &'a dyn AuthenticatedRequestPayments) -> Self {
+        self.payments = Some(payments);
         self
     }
     /// Dispatch an already-buffered request. A caller must cap body bytes while
@@ -201,6 +215,7 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
             .split(';')
             .next()
             .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
+        let multipart = payment_multipart::is_multipart(content_type);
         let parsed_body = if is_json {
             parse_json(&body)
         } else {
@@ -300,15 +315,23 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
                 "Invalid authentication body.",
             );
         }
-        let signed_body =
-            if is_json && (!body.is_empty() || parts.headers.contains_key("transfer-encoding")) {
-                match signed_json_body(&body_fields) {
-                    Ok(bytes) => Some(bytes),
-                    Err(error) => return route_json_error(error),
-                }
-            } else {
-                None
-            };
+        let raw_mode = self
+            .payments
+            .is_some_and(AuthenticatedRequestPayments::supports_multipart);
+        let body_present = !body.is_empty() || parts.headers.contains_key("transfer-encoding");
+        let signed_json = if !raw_mode && is_json && body_present {
+            match signed_json_body(&body_fields) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => return route_json_error(error),
+            }
+        } else {
+            None
+        };
+        let signed_body = if multipart || (raw_mode && body_present) {
+            Some(body.as_slice())
+        } else {
+            signed_json.as_deref()
+        };
         let fields = if method == "GET" {
             query_fields(parts.uri.query().unwrap_or(""))
         } else {
@@ -342,7 +365,7 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
             .query()
             .filter(|query| !query.is_empty())
             .map(|query| format!("?{query}"));
-        let signed_headers = match signed_headers(&parts.headers) {
+        let signed_request_headers = match signed_headers(&parts.headers) {
             Ok(headers) => headers,
             Err(_) => {
                 return error(
@@ -357,8 +380,8 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
             method,
             path: Some(parsed_url.path()),
             query: raw_query.as_deref(),
-            headers: &signed_headers,
-            body: signed_body.as_deref(),
+            headers: &signed_request_headers,
+            body: signed_body,
         }) {
             Ok(v) => v,
             Err(_) => {
@@ -390,30 +413,25 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
                 );
             }
         };
-        let empty = json!({});
-        let (query_fields, body_fields) = if method == "GET" {
-            (&fields, &empty)
-        } else {
-            (&empty, &fields)
-        };
-        let result = if parts.headers.contains_key("x-bsv-payment") {
-            // Header authentication is not payment acceptance. Keep the
-            // explicitly deferred payment boundary before any business writes.
-            Some(ApiResponse {
-                status: 501,
-                body: json!({"status":"error","code":"ERR_PAYMENT_NOT_IMPLEMENTED","description":"Payment processing is not implemented."}),
-            })
-        } else {
-            self.app
-                .dispatch_http(method, path, Some(&identity), query_fields, body_fields)
-                .await
-        };
-        let Some(result) = result else {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "ERR_INTERNAL",
-                "An internal error has occurred.",
-            );
+        let (result, payment_headers, committed) = self
+            .dispatch_verified(method, path, &identity, &parts.headers, &body, fields)
+            .await;
+        let signed_payment_headers = match signed_headers(&payment_headers) {
+            Ok(headers)
+                if headers.len() == payment_headers.len()
+                    && headers
+                        .iter()
+                        .all(|(name, _)| name.starts_with("x-bsv-payment-")) =>
+            {
+                headers
+            }
+            _ => {
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ERR_INTERNAL",
+                    "The payment gate returned invalid response headers.",
+                );
+            }
         };
         let body = match serde_json::to_vec(&result.body) {
             Ok(v) => v,
@@ -427,7 +445,7 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
         };
         let signed = match self
             .responder
-            .sign_http_response(&verified, result.status, &[], &body)
+            .sign_http_response(&verified, result.status, &signed_payment_headers, &body)
             .await
         {
             Ok(v) => v,
@@ -441,11 +459,6 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
         };
         let status =
             StatusCode::from_u16(result.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let committed = if path == "/sendMessage" {
-            committed_deliveries(&identity, &fields, &result)
-        } else {
-            None
-        };
         match Response::builder()
             .status(status)
             .header(CONTENT_TYPE, "application/json")
@@ -458,6 +471,7 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
             .body(body)
         {
             Ok(mut response) => {
+                response.headers_mut().extend(payment_headers);
                 if let Some(committed) = committed {
                     response.extensions_mut().insert(committed);
                 }
@@ -470,6 +484,128 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
             ),
         }
     }
+
+    async fn dispatch_verified(
+        &self,
+        method: &str,
+        path: &str,
+        identity: &Identity,
+        headers: &HeaderMap,
+        body: &[u8],
+        mut fields: Value,
+    ) -> (ApiResponse, HeaderMap, Option<CommittedDeliveries>) {
+        let content_type = single(headers, "content-type").unwrap_or("");
+        let multipart = payment_multipart::is_multipart(content_type);
+        let has_header = headers.contains_key("x-bsv-payment");
+        let rejected = |status, code, description| {
+            (
+                ApiResponse::error(status, code, description),
+                HeaderMap::new(),
+                None,
+            )
+        };
+        let mut receipt = HeaderMap::new();
+        if let Some(gate) = self.payments {
+            let mut multipart_payment = None;
+            if gate.supports_multipart()
+                && method == "POST"
+                && payment_multipart::is_form(content_type)
+            {
+                let Some(form) = payment_multipart::form_fields(body) else {
+                    return malformed_multipart();
+                };
+                fields = form;
+            }
+            if multipart {
+                if !gate.supports_multipart() || has_header {
+                    return rejected(
+                        400,
+                        "ERR_MALFORMED_PAYMENT",
+                        "Multipart payments require raw authentication and exactly one payment source.",
+                    );
+                }
+                match payment_multipart::parse(body, content_type) {
+                    Ok(Some(parts)) => {
+                        multipart_payment = Some(parts.payment);
+                        if let Some(body) = parts.body {
+                            let restored = if parts.form {
+                                payment_multipart::form_fields(body)
+                            } else {
+                                parse_json(body).ok()
+                            };
+                            let Some(restored) = restored else {
+                                return malformed_multipart();
+                            };
+                            fields = restored;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(()) => return malformed_multipart(),
+                }
+            }
+            let decision = gate
+                .decide(
+                    identity,
+                    PricedRequest {
+                        method,
+                        path,
+                        fields: &fields,
+                        headers,
+                        multipart_payment,
+                    },
+                )
+                .await;
+            if let PaymentDecision::Rejected {
+                status,
+                headers,
+                body,
+            } = decision
+            {
+                return (
+                    ApiResponse {
+                        status: status.as_u16(),
+                        body,
+                    },
+                    headers,
+                    None,
+                );
+            }
+            receipt = decision.receipt_headers();
+        } else if has_header || multipart {
+            return rejected(
+                501,
+                "ERR_PAYMENT_NOT_IMPLEMENTED",
+                "Payment processing is not implemented.",
+            );
+        }
+
+        let empty = json!({});
+        let (query_fields, body_fields) = if method == "GET" {
+            (&fields, &empty)
+        } else {
+            (&empty, &fields)
+        };
+        let Some(result) = self
+            .app
+            .dispatch_http_with_request_pricing(
+                method,
+                path,
+                Some(identity),
+                query_fields,
+                body_fields,
+                self.payments.is_some(),
+            )
+            .await
+        else {
+            return rejected(500, "ERR_INTERNAL", "An internal error has occurred.");
+        };
+        let committed = if path == "/sendMessage" {
+            committed_deliveries(identity, &fields, &result)
+        } else {
+            None
+        };
+        (result, receipt, committed)
+    }
 }
 fn route_json_error(error_kind: JsonError) -> Response<Vec<u8>> {
     match error_kind {
@@ -480,6 +616,18 @@ fn route_json_error(error_kind: JsonError) -> Response<Vec<u8>> {
         ),
         JsonError::Unsupported => unsupported(),
     }
+}
+
+fn malformed_multipart() -> (ApiResponse, HeaderMap, Option<CommittedDeliveries>) {
+    (
+        ApiResponse::error(
+            400,
+            "ERR_MALFORMED_PAYMENT",
+            "The multipart payment is malformed or exceeds its limit.",
+        ),
+        HeaderMap::new(),
+        None,
+    )
 }
 
 fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

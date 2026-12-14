@@ -137,3 +137,32 @@ async fn corrupt_state_and_missing_table_fail_closed() {
     assert!(store.mark_completed(&b).await.is_err());
     pool.close().await;
 }
+
+#[tokio::test]
+async fn reopened_body_ledger_distinguishes_unresolved_accepted_and_completed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("intents.sqlite");
+    let store = SqlitePaymentIntentStore::open(&path).await.unwrap();
+    let pending = binding("pending", "a", "one");
+    let accepted = binding("accepted", "b", "two");
+    let completed = binding("completed", "c", "three");
+    for item in [&pending, &accepted, &completed] {
+        store.prepare(item).await.unwrap();
+    }
+    assert!(store.mark_wallet_accepted(&accepted).await.unwrap());
+    assert!(store.mark_wallet_accepted(&completed).await.unwrap());
+    assert!(store.mark_completed(&completed).await.unwrap());
+    store.close().await;
+    let reopened = SqlitePaymentIntentStore::open(&path).await.unwrap();
+    for (item, status) in [
+        (pending, IntentStatus::Prepared),
+        (accepted, IntentStatus::WalletAccepted),
+        (completed, IntentStatus::Completed),
+    ] {
+        assert_eq!(reopened.prepare(&item).await.unwrap().status, status);
+    }
+    assert!(matches!(
+        reopened.prepare(&binding("pending", "a", "new")).await,
+        Err(IntentError::InProgress)
+    ));
+}

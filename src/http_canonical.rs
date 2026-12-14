@@ -194,7 +194,7 @@ pub(crate) fn signed_headers(headers: &HeaderMap) -> Result<Vec<(&str, &str)>, (
             && !key.starts_with("x-bsv-auth")
         {
             let value = value.to_str().map_err(|_| ())?;
-            let value = if key == "content-type" {
+            let value = if key == "content-type" && !crate::payment_multipart::is_multipart(value) {
                 value.split(';').next().unwrap_or("").trim()
             } else {
                 value

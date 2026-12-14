@@ -1,6 +1,7 @@
 //! Explicitly configured loopback-only MessageBox HTTP runtime.
 //! This is not an upstream-compatible production deployment: the optional
-//! Socket.IO supports default text events; listener TLS, certificates and payment are not implemented.
+//! Socket.IO supports default text events. The packaged binary has no TLS listener,
+//! certificate configuration or authoritative request-payment wallet.
 mod runtime_cors;
 mod runtime_ws;
 use bytes::Bytes;
@@ -136,7 +137,12 @@ async fn handle(
 }
 #[tokio::main]
 async fn main() {
-    if run().await.is_err() {
+    if let Err(error) = run().await {
+        if let Some(pricing) =
+            error.downcast_ref::<message_box_server_rust::runtime_pricing::RequestPricingError>()
+        {
+            eprintln!("{pricing}");
+        }
         eprintln!("MessageBox startup or runtime failed; check configuration and data access.");
         std::process::exit(1);
     }
@@ -157,6 +163,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let environment: EnvironmentSnapshot = std::env::vars().collect();
     let config = RuntimeConfig::parse_with_environment(&value, &environment)
         .map_err(|_| "invalid configuration")?;
+    config.validate_request_payment_wallet(false)?;
     let resources = RuntimeResources::new(ResourceConfig::from_snapshot(&environment)?)?;
     let maintenance_config =
         message_box_server_rust::runtime_resources::MaintenanceConfig::from_snapshot(&environment)?;

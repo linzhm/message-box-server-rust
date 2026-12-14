@@ -1,11 +1,16 @@
-//! Explicit configuration for a restricted local, non-payment service.
+//! Explicit configuration for the restricted local MessageBox service.
 //!
 //! The caller chooses paths and a stable private key. This configuration never
 //! defaults to a public key or an all-box free policy. It is not TS environment
 //! profile compatibility and must not be treated as production deployment setup.
 use crate::{
-    Decision, DeliveryPolicy, Identity, PolicyError, http_auth::RoutingPrefix,
+    Decision, DeliveryPolicy, Identity, PolicyError,
+    http_auth::RoutingPrefix,
+    payment_challenge::AuthenticatedRequestPayments,
+    payment_stage::{PaymentWallet, ReplayClaims},
     resource_config::EnvironmentSnapshot,
+    runtime_pricing::{RequestPricingError, RuntimeRequestPricing},
+    runtime_resources::RuntimeResources,
 };
 use serde_json::Value;
 use std::{collections::HashSet, net::SocketAddr, path::PathBuf};
@@ -21,6 +26,7 @@ pub struct RuntimeConfig {
     pub identity_key_file: PathBuf,
     pub free_boxes: Vec<String>,
     pub pricing_mode: PricingMode,
+    pub request_pricing: Option<RuntimeRequestPricing>,
     pub enable_websockets: bool,
     pub routing_prefix: RoutingPrefix,
     pub cors: CorsConfig,
@@ -87,6 +93,41 @@ pub fn normalize_cors_origin(origin: &str) -> Option<String> {
 #[derive(Debug)]
 pub struct InvalidRuntimeConfig;
 impl RuntimeConfig {
+    /// Refuse to start a priced service without an authoritative wallet adapter.
+    pub fn validate_request_payment_wallet(
+        &self,
+        wallet_injected: bool,
+    ) -> Result<(), RequestPricingError> {
+        if self.request_pricing.is_some() && !wallet_injected {
+            return Err(RequestPricingError::WalletRequired);
+        }
+        Ok(())
+    }
+
+    /// Bind a host-injected wallet and durable replay store to the same
+    /// startup configuration consumed by the standalone HTTP runtime.
+    pub fn bind_request_payment_wallet<W, R>(
+        &self,
+        wallet: Option<W>,
+        replay: R,
+        resources: RuntimeResources,
+    ) -> Result<Option<impl AuthenticatedRequestPayments + Send + use<W, R>>, RequestPricingError>
+    where
+        W: PaymentWallet + Send + Sync,
+        R: ReplayClaims + Send + Sync,
+    {
+        let Some(pricing) = self.request_pricing.clone() else {
+            return Ok(None);
+        };
+        let wallet = wallet.ok_or(RequestPricingError::WalletRequired)?;
+        Ok(Some(pricing.bind(
+            wallet,
+            replay,
+            resources,
+            self.routing_prefix.as_str().to_owned(),
+        )))
+    }
+
     pub fn parse(value: &Value) -> Result<Self, InvalidRuntimeConfig> {
         Self::parse_with_environment(value, &EnvironmentSnapshot::new())
     }
@@ -238,6 +279,8 @@ impl RuntimeConfig {
             identity_key_file,
             free_boxes,
             pricing_mode,
+            request_pricing: RuntimeRequestPricing::from_snapshot(environment)
+                .map_err(|_| InvalidRuntimeConfig)?,
             enable_websockets,
             routing_prefix,
             cors,
