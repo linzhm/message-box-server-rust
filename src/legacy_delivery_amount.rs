@@ -19,6 +19,14 @@ use serde_json::Value;
 /// The pinned SDK accepts additional BEEF/BUMP shapes that this function rejects.
 pub fn inspect_legacy_delivery_output(raw: &[u8], remittance: &Value, fee: u64) -> Option<bool> {
     let subject = ordinary_payment_subject(raw)?;
+    output_covers_fee(&subject, remittance, fee)
+}
+
+pub(crate) fn output_covers_fee(
+    subject: &TransactionFrame,
+    remittance: &Value,
+    fee: u64,
+) -> Option<bool> {
     if !(1..=9_007_199_254_740_991).contains(&fee)
         || remittance.get("protocol").and_then(Value::as_str) != Some("wallet payment")
     {

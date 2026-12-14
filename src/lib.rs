@@ -30,6 +30,7 @@ mod http_routing;
 pub mod http_stream;
 pub mod legacy_delivery_amount;
 pub mod local_auth_wallet;
+pub mod operator_payment;
 pub mod payment_candidate;
 pub mod payment_header;
 mod payment_index;
@@ -243,6 +244,7 @@ pub struct MessageBox {
     fee_source: server_fees::DeliveryFeeSource,
     limits: Limits,
     fcm: Option<fcm_delivery::FcmConfiguration>,
+    operator_wallet: Option<Arc<dyn operator_payment::OperatorPaymentWallet>>,
     recipient_verifier: Option<Arc<dyn recipient_payment::RecipientPaymentVerifier>>,
     resources: Option<runtime_resources::RuntimeResources>,
 }
@@ -336,11 +338,21 @@ impl MessageBox {
             fee_source: server_fees::DeliveryFeeSource::default(),
             limits,
             fcm: None,
+            operator_wallet: None,
             recipient_verifier: None,
             resources: None,
         })
     }
-    /// Enable verified recipient-only body payments at zero operator fee.
+    /// Enable trusted legacy operator fees for an embedded MessageBox.
+    pub fn with_operator_payment_wallet(
+        mut self,
+        wallet: Arc<dyn operator_payment::OperatorPaymentWallet>,
+    ) -> Self {
+        self.operator_wallet = Some(wallet);
+        self
+    }
+
+    /// Enable verification of original Atomic BEEF carrying recipient fees.
     pub fn with_recipient_payment_verifier(
         mut self,
         verifier: Arc<dyn recipient_payment::RecipientPaymentVerifier>,
@@ -467,7 +479,10 @@ impl MessageBox {
             }),
         )?;
         let supplied_payment = request.get("payment");
-        if supplied_payment.is_some() && self.recipient_verifier.is_none() {
+        if supplied_payment.is_some()
+            && self.recipient_verifier.is_none()
+            && self.operator_wallet.is_none()
+        {
             return Err(unsupported_payment(
                 "Payment processing is not implemented by the Rust core.",
             ));
@@ -530,30 +545,102 @@ impl MessageBox {
                     )
                 })?,
         };
-        let payment = match self.recipient_verifier.as_deref() {
-            Some(verifier)
-                if !recipient_fees.is_empty() && delivery_fee == 0 && !policy_requires_payment =>
-            {
-                Some(
-                    recipient_payment::RecipientPayment::prepare(
-                        supplied_payment,
-                        &recipient_fees,
-                        verifier,
-                    )
-                    .await?,
-                )
-            }
-            _ if !recipient_fees.is_empty()
-                || delivery_fee > 0
-                || policy_requires_payment
-                || supplied_payment.is_some() =>
-            {
-                return Err(unsupported_payment(
-                    "Delivery requires payment, which is not implemented by the Rust core.",
-                ));
-            }
-            _ => None,
+        let wallet = self.operator_wallet.as_deref();
+        let verifier = self.recipient_verifier.as_deref();
+        let store = payment_intents::SqlitePaymentIntentStore::from_pool(self.pool.clone());
+        let enabled = if delivery_fee > 0 {
+            wallet.is_some()
+        } else {
+            !recipient_fees.is_empty() && (verifier.is_some() || wallet.is_some())
         };
+        let mut payment = if enabled && !policy_requires_payment {
+            let aggregate = (delivery_fee as u64)
+                .checked_mul(message.recipients.len() as u64)
+                .ok_or_else(|| internal("send"))?;
+            Some(
+                recipient_payment::PreparedPayment::prepare(
+                    supplied_payment,
+                    &recipient_fees,
+                    recipient_payment::PaymentAdapters {
+                        delivery_fee: aggregate,
+                        wallet,
+                        verifier,
+                    },
+                    &store,
+                    sender,
+                    &message,
+                )
+                .await?,
+            )
+        } else if !recipient_fees.is_empty()
+            || delivery_fee > 0
+            || policy_requires_payment
+            || supplied_payment.is_some()
+        {
+            return Err(unsupported_payment(
+                "Delivery requires payment, which is not implemented by the Rust core.",
+            ));
+        } else {
+            None
+        };
+        let stored = self
+            .store_messages(sender, &message, payment.as_mut())
+            .await;
+        if let Some(payment) = &payment {
+            payment.finish(&store, stored.is_ok()).await?;
+        }
+        stored?;
+        if message.message_box == "notifications"
+            && let Some(fcm) = &self.fcm
+        {
+            let concurrency = if fcm.recipient_concurrency == -1 {
+                message.recipients.len()
+            } else {
+                usize::try_from(fcm.recipient_concurrency)
+                    .unwrap_or(usize::MAX)
+                    .min(message.recipients.len())
+            };
+            let recipients: Vec<_> = message
+                .recipients
+                .iter()
+                .cloned()
+                .zip(message.ids.iter().cloned())
+                .collect();
+            futures_util::stream::iter(recipients.into_iter().map(|(recipient, id)| async move {
+                let payload = fcm_delivery::FcmPayload {
+                    title: "New Message",
+                    message_id: &id,
+                    originator: None,
+                };
+                self.send_fcm_notification(
+                    &recipient,
+                    &payload,
+                    Some(Arc::clone(&fcm.provider)),
+                    fcm.options,
+                )
+                .await
+            }))
+            .buffer_unordered(concurrency)
+            .collect::<Vec<_>>()
+            .await;
+        }
+        let results: Vec<_> = message
+            .recipients
+            .iter()
+            .zip(&message.ids)
+            .map(|(r, id)| json!({"recipient":r,"messageId":id}))
+            .collect();
+        Ok(
+            json!({"status":"success","message":format!("Your message has been sent to {} recipient(s).",results.len()),"results":results}),
+        )
+    }
+
+    async fn store_messages(
+        &self,
+        sender: &Identity,
+        message: &Message,
+        payment: Option<&mut recipient_payment::PreparedPayment<'_>>,
+    ) -> ApiResult<()> {
         let free_body = json!({"message":message.body}).to_string();
         let stored_body = |recipient: &str| {
             payment
@@ -636,53 +723,11 @@ impl MessageBox {
                 return Err(internal("send"));
             }
         }
-        if let Some(payment) = &payment {
-            payment.claim(&mut tx).await?;
+        if let Some(payment) = payment {
+            payment.finalize(&mut tx).await?;
         }
         tx.commit().await.map_err(|_| internal("send"))?;
-        if message.message_box == "notifications"
-            && let Some(fcm) = &self.fcm
-        {
-            let concurrency = if fcm.recipient_concurrency == -1 {
-                message.recipients.len()
-            } else {
-                usize::try_from(fcm.recipient_concurrency)
-                    .unwrap_or(usize::MAX)
-                    .min(message.recipients.len())
-            };
-            let recipients: Vec<_> = message
-                .recipients
-                .iter()
-                .cloned()
-                .zip(message.ids.iter().cloned())
-                .collect();
-            futures_util::stream::iter(recipients.into_iter().map(|(recipient, id)| async move {
-                let payload = fcm_delivery::FcmPayload {
-                    title: "New Message",
-                    message_id: &id,
-                    originator: None,
-                };
-                self.send_fcm_notification(
-                    &recipient,
-                    &payload,
-                    Some(Arc::clone(&fcm.provider)),
-                    fcm.options,
-                )
-                .await
-            }))
-            .buffer_unordered(concurrency)
-            .collect::<Vec<_>>()
-            .await;
-        }
-        let results: Vec<_> = message
-            .recipients
-            .iter()
-            .zip(&message.ids)
-            .map(|(r, id)| json!({"recipient":r,"messageId":id}))
-            .collect();
-        Ok(
-            json!({"status":"success","message":format!("Your message has been sent to {} recipient(s).",results.len()),"results":results}),
-        )
+        Ok(())
     }
 
     async fn list(&self, identity: &Identity, request: &Value) -> ApiResult<Value> {
