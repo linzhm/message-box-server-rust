@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
+import { createServer } from 'node:tls'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -19,7 +21,44 @@ const { MessageBoxClient } = await import(pathToFileURL(
 const { ProtoWallet, PrivateKey } = await import('@bsv/sdk')
 const dir = await mkdtemp(join(tmpdir(), 'mb-room-'))
 const clients = []
-let child, exited
+const secure = process.env.ROOM_UPGRADE === 'tls'
+let child, exited, terminator
+const pipes = new Set()
+const polling = new Set()
+const upgraded = new Set()
+
+// Model a TLS front end without changing the runtime or the machine trust store.
+async function frontEnd(address) {
+  const file = join(dir, 'transport.pem')
+  const cert = execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt',
+    'ec_paramgen_curve:P-256', '-nodes', '-days', '1', '-keyout', file,
+    '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-addext', 'basicConstraints=critical,CA:FALSE'])
+  terminator = createServer({ key: await readFile(file), cert }, socket => {
+    const upstream = connect(Number(address.split(':')[1]), '127.0.0.1')
+    for (const stream of [socket, upstream]) {
+      pipes.add(stream)
+      stream.on('error', () => stream.destroy())
+      stream.on('close', () => {
+        pipes.delete(stream)
+        upstream.destroy()
+        socket.destroy()
+      })
+    }
+    socket.on('data', data => {
+      const path = /^(?:GET|POST) (\/socket\.io\/\?[^ ]+) HTTP/.exec(data.toString('ascii'))?.[1]
+      if (!path) return
+      const query = new URL(path, 'https://127.0.0.1').searchParams
+      const sid = query.get('sid')
+      if (sid && query.get('transport') === 'polling') polling.add(sid)
+      if (sid && query.get('transport') === 'websocket') upgraded.add(sid)
+    })
+    socket.pipe(upstream).pipe(socket)
+  })
+  terminator.listen(0, '127.0.0.1')
+  await once(terminator, 'listening')
+  return { host: 'https://127.0.0.1:' + terminator.address().port, ca: cert.toString() }
+}
 let httpCalls = 0
 globalThis.fetch = async () => { httpCalls++; throw Error('HTTP fallback unavailable') }
 
@@ -37,7 +76,7 @@ try {
   await writeFile(key, '0'.repeat(63) + '3\n', { mode: 0o600 })
   await writeFile(config, JSON.stringify({
     bind: '127.0.0.1:0', dataDir: dir, identityKeyFile: key,
-    freeBoxes: ['inbox'], enableWebSockets: true,
+    freeBoxes: ['inbox', 'updates'], enableWebSockets: true,
   }))
   child = spawn(process.env.MESSAGEBOX_SERVER, [config], { stdio: ['ignore', 'pipe', 'inherit'] })
   exited = once(child, 'exit')
@@ -46,7 +85,7 @@ try {
   const { address, identityKey } = JSON.parse(ready)
   assert.match(address, /^127\.0\.0\.1:\d+$/)
   assert.equal(identityKey, new PrivateKey(3).toPublicKey().toString())
-  const host = 'http://' + address
+  const { host, ca } = secure ? await frontEnd(address) : { host: 'http://' + address }
   const payments = []
   function participant(n) {
     const key = new PrivateKey(n)
@@ -55,7 +94,7 @@ try {
     wallet.createAction = async () => { payments.push(n); throw Error('Payments disabled') }
     const client = new MessageBoxClient({
       host, serverIdentityKeysByHost: { [host]: identityKey }, walletClient: wallet,
-      socketOptions: { managerOptions: { transports: ['websocket'], forceNew: true,
+      socketOptions: { managerOptions: { ...(secure ? { ca } : { transports: ['websocket'] }), forceNew: true,
         reconnection: true, reconnectionDelay: 100, reconnectionDelayMax: 200 } },
     })
     clients.push(client)
@@ -75,28 +114,36 @@ try {
   for (const peer of [a, b]) {
     await peer.client.initializeConnection(host)
     peer.client.testSocket.on('joinedRoom', ({ roomId }) => {
-      if (roomId === peer.identity + '-inbox') peer.joins++
+      if (['inbox', 'updates'].some(box => roomId === peer.identity + '-' + box)) peer.joins++
     })
-    await peer.client.listenForLiveMessages({
-      messageBox: 'inbox', overrideHost: host,
-      onMessage: message => peer.received.push([message.messageId, message.sender, message.body]),
-    })
-    await until(() => peer.joins === 1, 'initial room acknowledgement')
+    for (const messageBox of ['inbox', 'updates']) {
+      await peer.client.listenForLiveMessages({
+        messageBox, overrideHost: host,
+        onMessage: message => peer.received.push([messageBox, message.messageId, message.sender, message.body]),
+      })
+    }
+    await until(() => peer.joins === 2, 'initial room acknowledgements')
+    await until(() => peer.client.testSocket.ioSocket.io.engine.transport.name === 'websocket', 'upgrade')
   }
 
-  async function deliver(from, to, id) {
+  async function deliver(from, to, id, messageBox) {
     const body = 'synthetic-' + id
     const index = to.received.length
     const ack = await from.client.sendLiveMessage({
-      recipient: to.identity, messageBox: 'inbox', messageId: id, body,
+      recipient: to.identity, messageBox, messageId: id, body,
     }, host)
     assert.equal(ack.messageId, id)
     await until(() => to.received.length > index, 'encrypted room delivery')
-    assert.deepEqual(to.received[index], [id, from.identity, body])
+    assert.deepEqual(to.received[index], [messageBox, id, from.identity, body])
     assert.equal(to.decryptions, index + 1)
   }
-  await deliver(a, b, 'before-ab')
-  await deliver(b, a, 'before-ba')
+  async function both(stage) {
+    for (const box of ['inbox', 'updates']) {
+      await deliver(a, b, stage + '-ab-' + box, box)
+      await deliver(b, a, stage + '-ba-' + box, box)
+    }
+  }
+  await both('before')
   // Drop just the transport. Do not manually rejoin or register another listener.
   // The pinned AuthSocket wrapper exposes no transport-drop method.
   // Use its underlying Socket.IO handle solely for this fault and ID check.
@@ -106,23 +153,29 @@ try {
   b.client.testSocket.on('authenticationSuccess', () => { reauthenticated = true })
   const oldId = raw.id
   raw.io.engine.transport.ws.close()
-  await until(() => b.joins === 2, 'automatic room restoration')
+  await until(() => b.joins === 4, 'automatic room restoration')
   assert.notEqual(raw.id, oldId)
   assert(reauthenticated)
   const states = b.states.slice(transitions)
   assert(states.includes('reconnecting'))
   assert(states.lastIndexOf('live') > states.indexOf('reconnecting'))
   assert.equal(b.client.liveStatus.state, 'live')
-  assert.deepEqual(b.client.liveStatus.rooms, [b.identity + '-inbox'])
-  await deliver(a, b, 'after-ab')
-  await deliver(b, a, 'after-ba')
-  assert.deepEqual([a.received.length, b.received.length], [2, 2])
-  assert.deepEqual([a.joins, b.joins], [1, 2])
+  assert.deepEqual(b.client.liveStatus.rooms, [b.identity + '-inbox', b.identity + '-updates'])
+  await until(() => raw.io.engine.transport.name === 'websocket', 'upgrade after reconnect')
+  await both('after')
+  assert.deepEqual([a.received.length, b.received.length], [4, 4])
+  assert.deepEqual([a.joins, b.joins], [2, 4])
+  if (secure) {
+    assert.equal(upgraded.size, 3)
+    assert.deepEqual(upgraded, polling)
+  }
   assert.equal(httpCalls, 0)
   assert.deepEqual(payments, [])
-  console.log('PASS encrypted A ↔ B before and after automatic rejoin, four WS acknowledgements and decryptions')
+  console.log('PASS', secure ? 'TLS and three polling upgrades' : 'direct WS', 'two rooms, eight encrypted deliveries')
 } finally {
   for (const client of clients) await client.disconnectWebSocket()
+  for (const stream of pipes) stream.destroy()
+  terminator?.close()
   if (child && child.exitCode == null && child.signalCode == null) {
     child.kill('SIGINT')
     const [code] = await exited

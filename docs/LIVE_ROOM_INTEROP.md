@@ -6,19 +6,25 @@ The application and SDK come from the same TS checkout. Both peers pin the
 server identity and use the default MessageBox encryption. Only synthetic
 free messages are sent over a disposable IPv4 loopback connection.
 
-| Participant or transition | Evidence |
+| Path | Verified on loopback with TS 0eb7779e |
 | --- | --- |
-| TS clients A and B → Rust server | Both authenticate, subscribe once to their own inbox, and receive a joinedRoom acknowledgement |
-| A → B and B → A | Each sendLiveMessage returns the expected message ID and the recipient decrypts the expected sender, body and ID |
-| B loses the WebSocket transport | onLiveStatus reports reconnecting then live, a new socket authenticates, and the server confirms the original room again |
-| A → B and B → A after reconnect | Both original callbacks deliver again. Four acknowledgements, four decryptions, no HTTP fallback and no wallet payment preparation |
-| Native Rust client → TS server | Open. The current Rust typed client exposes HTTP. Its SDK raw WebSocket transport serializes AuthMessage directly. The [pinned AuthSocket transport](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/messaging/authsocket-client/src/SocketClientTransport.ts#L48) carries authMessage as a Socket.IO event. A compatible client binding and a TS Socket.IO server fixture are still needed |
+| Native Rust clients → TS server | Direct WebSocket, HTTP polling → WebSocket, HTTPS polling → WSS. Eight encrypted deliveries per mode. TS independently decrypted all 24 stored rows |
+| TS clients → Rust runtime | Direct WebSocket and HTTPS polling → WSS via a local TLS front end. Eight encrypted deliveries per mode. The Rust listener itself serves cleartext loopback |
+| Room restoration | Two rooms share each connection. B reconnects once and restores both subscriptions. Both directions deliver in each room before and after the drop |
+| Upgrade evidence | Each upgraded run observes three distinct Engine.IO session IDs shared between polling and WebSocket, for A, B and the replacement connection |
+| Missed messages | The [TS client](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/messaging/message-box-client/src/MessageBoxClient.ts#L1193) requires explicit list polling. [Reauthentication](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/messaging/message-box-client/src/MessageBoxClient.ts#L1504) restores requested rooms. No automatic catch-up is assumed or added |
+
+[Client #6](https://github.com/linzhm/message-box-client-rust/pull/6) contains
+the native Rust client harness. The TLS front end in this fixture terminates
+TLS only on the local test process and passes bytes to the unchanged Rust
+listener. A temporary certificate with a loopback IP subject alternative
+name is trusted only by these Socket.IO clients. No system roots change.
 
 The test observes room acknowledgements via the public testSocket getter.
 It uses the pinned wrapper's internal Socket.IO handle only to close the
 transport and compare connection IDs. It never manually rejoins a room.
-This covers direct WebSocket on one server. Polling upgrade, missed messages
-during disconnection, multi-host delivery and paid push are outside this test.
+The application makes no HTTP send fallback or wallet payment call. Native
+listener TLS, multi-host delivery and paid push are outside this test.
 
 ## Reproduction
 
@@ -36,3 +42,11 @@ env -i PATH="$PATH" CLIENT_SOURCE_DIR="$TS_ROOT" SDK_SOURCE_DIR="$TS_ROOT/packag
   MESSAGEBOX_SERVER="${CARGO_TARGET_DIR:-target}/debug/message-box-server" \
   node --experimental-loader "./$fixtures/authsocket-loader.mjs" "$fixtures/runtime_encrypted_reconnect.mjs"
 ```
+
+
+For the TLS and polling upgrade run, add `ROOM_UPGRADE=tls` after `env -i`
+in that command. Use OpenSSL with req -addext support and install the official
+socket.io-client 4.8.3 under the isolated checkout’s node_modules. This mode
+uses the Node distribution with its normal polling-first transport selection.
+The fixture verifies matching session IDs on polling and upgrade requests
+and checks WebSocket state before sending.
