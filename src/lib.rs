@@ -37,6 +37,7 @@ pub mod payment_header;
 mod payment_index;
 pub mod payment_intent_digest;
 pub mod payment_intents;
+mod payment_multipart;
 pub mod payment_replay;
 pub mod payment_stage;
 mod permissions;
@@ -393,6 +394,17 @@ impl MessageBox {
         identity: Option<&Identity>,
         request: &Value,
     ) -> ApiResponse {
+        self.handle_with_request_pricing(path, identity, request, false)
+            .await
+    }
+
+    async fn handle_with_request_pricing(
+        &self,
+        path: &str,
+        identity: Option<&Identity>,
+        request: &Value,
+        request_priced: bool,
+    ) -> ApiResponse {
         if !matches!(
             path,
             "/sendMessage"
@@ -433,7 +445,7 @@ impl MessageBox {
             );
         }
         let result = match path {
-            "/sendMessage" => self.send(identity, request).await,
+            "/sendMessage" => self.send(identity, request, request_priced).await,
             "/listMessages" => self.list(identity, request).await,
             "/acknowledgeMessage" => self.ack(identity, request).await,
             "/permissions/set" => self.set_permission(identity, request).await,
@@ -449,7 +461,12 @@ impl MessageBox {
         }
     }
 
-    async fn send(&self, sender: &Identity, request: &Value) -> ApiResult<Value> {
+    async fn send(
+        &self,
+        sender: &Identity,
+        request: &Value,
+        request_priced: bool,
+    ) -> ApiResult<Value> {
         // The pinned TS handler snapshots every known message field before
         // validating it, even fields shadowed by another recipient field.
         const SNAPSHOT_ARRAY_MAX: usize = 101;
@@ -491,6 +508,7 @@ impl MessageBox {
         // The fixed TS route reads its legacy server fee before recipient
         // permissions. Keep existing host-policy ordering in the default mode.
         let table_fee = match self.fee_source {
+            _ if request_priced => Some(0),
             server_fees::DeliveryFeeSource::Sqlite => Some(
                 self.server_delivery_fee(&message.message_box)
                     .await

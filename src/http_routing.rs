@@ -22,6 +22,19 @@ impl MessageBox {
         query: &Value,
         body: &Value,
     ) -> Option<ApiResponse> {
+        self.dispatch_http_with_request_pricing(method, path, identity, query, body, false)
+            .await
+    }
+
+    pub(crate) async fn dispatch_http_with_request_pricing(
+        &self,
+        method: &str,
+        path: &str,
+        identity: Option<&Identity>,
+        query: &Value,
+        body: &Value,
+        request_priced: bool,
+    ) -> Option<ApiResponse> {
         let fields = match (method, path) {
             (
                 "POST",
@@ -37,6 +50,9 @@ impl MessageBox {
             ) => query,
             _ => return None,
         };
-        Some(self.handle(path, identity, fields).await)
+        Some(
+            self.handle_with_request_pricing(path, identity, fields, request_priced)
+                .await,
+        )
     }
 }

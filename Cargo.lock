@@ -1276,6 +1276,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "k256",
+ "memchr",
  "rcgen",
  "reqwest 0.12.28",
  "ring",

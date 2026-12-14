@@ -1,83 +1,21 @@
+#[path = "support/synthetic_request_wallet.rs"]
+mod synthetic_request_wallet;
+
 use http::{HeaderMap, StatusCode};
-use k256::{PublicKey, SecretKey, elliptic_curve::sec1::ToEncodedPoint};
+use k256::SecretKey;
 use message_box_server_rust::{
     Decision, DeliveryPolicy, Identity, Limits, MessageBox, PolicyError,
-    auth_nonce::{HmacCheckError, NonceHmacRequest, NonceWallet},
-    beef_subset::{BeefEntry, parse_atomic_beef_subset},
-    brc42::derive_private_child,
-    local_auth_wallet::{LocalAuthError, LocalAuthWallet},
     payment_challenge::{PaymentDecision, evaluate_header_payment},
     payment_replay::{ReplayRetention, SqlitePaymentReplayStore},
-    payment_stage::{InternalizeRequest, PaymentWallet},
 };
-use ripemd::Ripemd160;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::Arc;
+use synthetic_request_wallet::FixtureWallet;
 
 struct Policy;
 impl DeliveryPolicy for Policy {
     fn evaluate(&self, _: &Identity, _: &str, _: &str) -> Result<Decision, PolicyError> {
         Ok(Decision::Free)
-    }
-}
-
-struct FixtureWallet {
-    hmac: LocalAuthWallet,
-    key: SecretKey,
-    sender: Identity,
-    calls: AtomicUsize,
-}
-
-impl NonceWallet for FixtureWallet {
-    type Error = LocalAuthError;
-    async fn create_hmac(&self, request: &NonceHmacRequest) -> Result<[u8; 32], Self::Error> {
-        self.hmac.create_hmac(request).await
-    }
-    async fn verify_hmac(
-        &self,
-        request: &NonceHmacRequest,
-        mac: &[u8; 32],
-    ) -> Result<bool, HmacCheckError<Self::Error>> {
-        self.hmac.verify_hmac(request, mac).await
-    }
-}
-
-impl PaymentWallet for FixtureWallet {
-    async fn internalize(&self, request: &InternalizeRequest<'_>) -> Result<Value, Self::Error> {
-        assert_eq!(request.description, "Payment for request");
-        assert_eq!(request.protocol, "wallet payment");
-        assert_eq!(request.output_index, 0);
-        assert_eq!(request.sender_identity, self.sender.as_str());
-        let peer =
-            PublicKey::from_sec1_bytes(&hex::decode(request.sender_identity).unwrap()).unwrap();
-        let invoice = format!(
-            "2-3241645161d8-{} {}",
-            request.derivation_prefix, request.derivation_suffix
-        );
-        let recipient = derive_private_child(&self.key, &peer, &invoice)
-            .unwrap()
-            .public_key();
-        let hash = Ripemd160::digest(Sha256::digest(recipient.to_encoded_point(true).as_bytes()));
-        let beef = parse_atomic_beef_subset(request.transaction).unwrap();
-        let output = beef
-            .entries
-            .iter()
-            .find_map(|entry| match entry {
-                BeefEntry::Raw(tx) if tx.txid == beef.atomic_txid => tx.outputs.first(),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(output.satoshis, 55);
-        assert_eq!(
-            hex::encode(&output.script),
-            format!("76a914{}88ac", hex::encode(hash))
-        );
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        Ok(json!({"accepted": true, "isMerge": false}))
     }
 }
 
@@ -93,12 +31,7 @@ async fn header_challenge_receipt_and_replay_match_pinned_ts() {
     let mut key = [0u8; 32];
     key[31] = 11;
     let key = SecretKey::from_slice(&key).unwrap();
-    let wallet = FixtureWallet {
-        hmac: LocalAuthWallet::new(key.clone()),
-        key,
-        sender: sender.clone(),
-        calls: AtomicUsize::new(0),
-    };
+    let wallet = FixtureWallet::new(key, sender.clone());
     let directory = tempfile::tempdir().unwrap();
     let app = MessageBox::open(
         directory.path().join("messages.sqlite"),
@@ -123,7 +56,7 @@ async fn header_challenge_receipt_and_replay_match_pinned_ts() {
     };
     assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
     assert_eq!(body, fixture["challenge"]["body"]);
-    assert_eq!(wallet.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(wallet.calls(), 0);
     for header in [
         "x-bsv-payment-version",
         "x-bsv-payment-satoshis-required",

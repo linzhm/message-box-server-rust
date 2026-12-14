@@ -9,6 +9,7 @@ use crate::{
 };
 use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::{Value, json};
+use std::{future::Future, pin::Pin};
 
 const MAX_SAFE_PRICE: u64 = 9_007_199_254_740_991;
 
@@ -47,24 +48,128 @@ pub async fn evaluate_header_payment(
     price: u64,
     headers: &HeaderMap,
 ) -> PaymentDecision {
+    evaluate_payment(
+        wallet,
+        replay,
+        sender,
+        price,
+        single_payment_header(headers),
+        false,
+    )
+    .await
+}
+
+fn single_payment_header(headers: &HeaderMap) -> Result<Option<&str>, ()> {
+    let mut supplied = headers.get_all("x-bsv-payment").iter();
+    let Some(value) = supplied.next() else {
+        return Ok(None);
+    };
+    if supplied.next().is_some() {
+        return Err(());
+    }
+    value.to_str().map(Some).map_err(|_| ())
+}
+
+/// Inputs from a verified HTTP request, after restoring an optional multipart body.
+pub struct PricedRequest<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub fields: &'a Value,
+    pub headers: &'a HeaderMap,
+    pub multipart_payment: Option<&'a str>,
+}
+
+pub trait AuthenticatedRequestPayments: Sync {
+    fn supports_multipart(&self) -> bool;
+    fn decide<'a>(
+        &'a self,
+        sender: &'a Identity,
+        request: PricedRequest<'a>,
+    ) -> Pin<Box<dyn Future<Output = PaymentDecision> + Send + 'a>>;
+}
+
+/// Explicit policy and trusted wallet for the authenticated HTTP adapter.
+pub struct RequestPaymentGate<W, R, P> {
+    wallet: W,
+    replay: R,
+    price: P,
+    multipart: bool,
+}
+
+impl<W, R, P> RequestPaymentGate<W, R, P> {
+    pub fn new(wallet: W, replay: R, price: P) -> Self {
+        Self {
+            wallet,
+            replay,
+            price,
+            multipart: false,
+        }
+    }
+
+    /// Opt in to authenticated raw multipart requests and advertise the transport.
+    pub fn with_multipart(mut self) -> Self {
+        self.multipart = true;
+        self
+    }
+}
+
+impl<W, R, P> AuthenticatedRequestPayments for RequestPaymentGate<W, R, P>
+where
+    W: PaymentWallet + Sync,
+    R: ReplayClaims + Sync,
+    P: Fn(&str, &str, &Value) -> u64 + Sync,
+{
+    fn supports_multipart(&self) -> bool {
+        self.multipart
+    }
+
+    fn decide<'a>(
+        &'a self,
+        sender: &'a Identity,
+        request: PricedRequest<'a>,
+    ) -> Pin<Box<dyn Future<Output = PaymentDecision> + Send + 'a>> {
+        Box::pin(async move {
+            let price = (self.price)(request.method, request.path, request.fields);
+            let supplied = match request.multipart_payment {
+                Some(raw) => Ok(Some(raw)),
+                None => single_payment_header(request.headers),
+            };
+            evaluate_payment(
+                &self.wallet,
+                &self.replay,
+                sender,
+                price,
+                supplied,
+                self.multipart,
+            )
+            .await
+        })
+    }
+}
+
+async fn evaluate_payment(
+    wallet: &impl PaymentWallet,
+    replay: &impl ReplayClaims,
+    sender: &Identity,
+    price: u64,
+    supplied: Result<Option<&str>, ()>,
+    multipart: bool,
+) -> PaymentDecision {
     if price == 0 {
         return PaymentDecision::Free;
     }
     if price > MAX_SAFE_PRICE {
         return stage_error(PaymentStageError::InvalidPrice);
     }
-    let mut supplied = headers.get_all("x-bsv-payment").iter();
-    if let Some(value) = supplied.next() {
-        let Ok(raw) = value.to_str() else {
-            return stage_error(PaymentStageError::Malformed);
-        };
-        if supplied.next().is_some() {
-            return stage_error(PaymentStageError::Malformed);
+    match supplied {
+        Err(()) => return stage_error(PaymentStageError::Malformed),
+        Ok(Some(raw)) => {
+            return match process_supplied_payment(wallet, replay, sender, raw, price).await {
+                Ok(payment) => PaymentDecision::Paid(payment),
+                Err(error) => stage_error(error),
+            };
         }
-        return match process_supplied_payment(wallet, replay, sender, raw, price).await {
-            Ok(payment) => PaymentDecision::Paid(payment),
-            Err(error) => stage_error(error),
-        };
+        Ok(None) => {}
     }
 
     let Ok(nonce) = create_nonce(wallet, "self", None).await else {
@@ -81,7 +186,11 @@ pub async fn evaluate_header_payment(
     );
     headers.insert(
         "x-bsv-payment-transports",
-        HeaderValue::from_static("header"),
+        HeaderValue::from_static(if multipart {
+            "header,multipart"
+        } else {
+            "header"
+        }),
     );
     PaymentDecision::Rejected {
         status: StatusCode::PAYMENT_REQUIRED,

@@ -1,8 +1,11 @@
 //! Test-only loopback HTTP harness with public test keys. Never deploy.
 #![allow(dead_code)]
+#[path = "../tests/support/synthetic_request_wallet.rs"]
+mod synthetic_request_wallet;
 mod fixture {
     #![allow(dead_code, unused_imports)]
     include!("../tests/auth_responder.rs");
+    use crate::synthetic_request_wallet::FixtureWallet;
     use bytes::Bytes;
     use http_body_util::Full;
     use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
@@ -13,8 +16,11 @@ mod fixture {
         http_auth::HttpAuthAdapter,
         http_stream::handle_http_stream,
         local_auth_wallet::LocalAuthWallet,
+        payment_challenge::RequestPaymentGate,
+        payment_replay::{ReplayRetention, SqlitePaymentReplayStore},
+        recipient_payment::{RecipientPaymentVerifier, RecipientVerificationError},
     };
-    use std::{convert::Infallible, sync::Arc};
+    use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc};
     struct Free;
     impl DeliveryPolicy for Free {
         fn evaluate(&self, _: &Identity, _: &str, _: &str) -> Result<Decision, PolicyError> {
@@ -24,23 +30,52 @@ mod fixture {
             Ok(if message_box == "paidbox" { 7 } else { 0 })
         }
     }
+    struct SyntheticRecipient;
+    impl RecipientPaymentVerifier for SyntheticRecipient {
+        fn verify<'a>(
+            &'a self,
+            bytes: &'a [u8],
+        ) -> Pin<Box<dyn Future<Output = Result<bool, RecipientVerificationError>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                Ok(message_box_server_rust::beef_subset::parse_atomic_beef_subset(bytes).is_some())
+            })
+        }
+    }
+    type FixtureGate =
+        RequestPaymentGate<FixtureWallet, SqlitePaymentReplayStore, fn(&str, &str, &Value) -> u64>;
+
+    fn fixture_price(_: &str, path: &str, fields: &Value) -> u64 {
+        if path == "/sendMessage"
+            || (path == "/listMessages" && fields["messageBox"] == "request-payment")
+        {
+            55
+        } else {
+            0
+        }
+    }
+
     struct State {
         app: MessageBox,
         wallet: LocalAuthWallet,
         store: SqliteAuthSessionStore,
+        payments: Option<FixtureGate>,
     }
     async fn handle(
         req: Request<Incoming>,
         state: Arc<State>,
     ) -> Result<Response<Full<Bytes>>, Infallible> {
-        let adapter = HttpAuthAdapter::new(&state.app, &state.wallet, &state.store);
+        let mut adapter = HttpAuthAdapter::new(&state.app, &state.wallet, &state.store);
+        if let Some(payments) = &state.payments {
+            adapter = adapter.with_request_payments(payments);
+        }
         let result = handle_http_stream(&adapter, req).await;
         let (parts, body) = result.into_parts();
         Ok(Response::from_parts(parts, Full::new(Bytes::from(body))))
     }
     pub async fn run() {
         let path = std::env::var("AUTH_TEST_DB").expect("test database path");
-        let app = MessageBox::open(&path, Arc::new(Free), Limits::default())
+        let mut app = MessageBox::open(&path, Arc::new(Free), Limits::default())
             .await
             .unwrap();
         let owner = Identity::from_verified_key(&key(&secret(2))).unwrap();
@@ -69,10 +104,38 @@ mod fixture {
         let store = SqliteAuthSessionStore::open(&path, AuthStoreOptions::default())
             .await
             .unwrap();
+        let payments = match std::env::var("AUTH_TEST_REQUEST_PAYMENT").ok().as_deref() {
+            Some(mode @ ("header" | "multipart")) => {
+                app = app.with_recipient_payment_verifier(Arc::new(SyntheticRecipient));
+                let result = app
+                    .handle(
+                        "/permissions/set",
+                        Some(&other),
+                        &json!({"messageBox":"paidbox","recipientFee":19}),
+                    )
+                    .await;
+                assert_eq!(result.status, 200);
+                let gate = RequestPaymentGate::new(
+                    FixtureWallet::new(secret(3), owner.clone()),
+                    SqlitePaymentReplayStore::open(&path, ReplayRetention::Forever)
+                        .await
+                        .unwrap(),
+                    fixture_price as fn(&str, &str, &Value) -> u64,
+                );
+                Some(if mode == "multipart" {
+                    gate.with_multipart()
+                } else {
+                    gate
+                })
+            }
+            Some(_) => panic!("expected header or multipart test mode"),
+            None => None,
+        };
         let state = Arc::new(State {
             app,
             wallet: LocalAuthWallet::new(secret(3)),
             store,
+            payments,
         });
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await

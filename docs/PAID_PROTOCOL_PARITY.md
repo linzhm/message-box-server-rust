@@ -9,7 +9,7 @@ At review time `refs/heads/main` resolved to `0eb7779e792bfe724a8ec5c7076c59704e
 | Legacy batch `POST /sendMessage`, `sendMessageToRecipients` and its alias | One shared body with parallel recipients and IDs. Clients filter blocked recipients and bind response results to submitted pairs. For its selected rows the TS client requires one consistent per-recipient delivery fee; a positive fee is summed into the single operator output at index 0. One recipient output follows for each positively priced recipient in recipient order, starting at index 0 when delivery is free. The server supports tagged/positional allocation, validates distinct output indexes and checks fee totals per recipient. | This draft exercises two paying recipients and zero operator fee. Client plans only that class of batches. Server checks one output per fee and isolates per-recipient receipts. The aggregate operator-only and combined cases below cover blocked filtering and partial-result interpretation. All tag/multiple-output layouts and broader combinations still need separate cases. |
 | Legacy `POST /listMessages` and `POST /acknowledgeMessage` | Each paid recipient reads the original Atomic BEEF and only its allocated remittance(s). `listMessages` may call `internalizeAction` and records the outcome. `listMessagesLite` skips the wallet. Failed or skipped acceptance retains payment data. Acknowledgement is separate and owner-scoped. | Rust exposes explicit acceptance then ack. The batch fixture verifies both recipients and each output. The single split fixture covers explicit acceptance of both remittances in one wallet call. Automatic high-level handling remains open. |
 | Legacy replay and wallet recovery | Stored deliveries and permanent body-payment replay claim share a transaction. Positive operator fees also use an exact-request payment intent around wallet acceptance and recovery. A non-new operator acceptance is refused. Recipient-only batches claim permanently without an operator intent. | This draft checks replay after both acknowledgements and no delivered replay rows. The combined batch also tests exact retry after a rollback following wallet acceptance. |
-| BRC-105 request pricing on post-auth routes | Middleware runs before all nine authenticated handlers: send/list/ack, four permission endpoints and device register/list. With pricing enabled, defaults price send by recipient count, body KiB and retention/storage; list by requested page size; other routes use a base price. Route overrides may change these. The 402 carries version, satoshis, derivation prefix and supported header/multipart transports. Header or multipart `x-bsv-payment` carries evidence. Nonce, wallet acceptance and atomic replay precede a paid response. Per-request pricing sets the legacy operator delivery fee to zero; recipient body fees still apply. | The separate Rust header gate and client plan pass the synthetic post-auth list case below. Mounted priced HTTP, multipart, funded SDK wallet settlement, and interaction with recipient body fees remain open. [Middleware](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/middleware/payment-express-middleware/src/index.ts) · [Pricing](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/config/pricing.ts) |
+| BRC-105 request pricing on post-auth routes | Middleware runs before all nine authenticated handlers: send/list/ack, four permission endpoints and device register/list. With pricing enabled, defaults price send by recipient count, body KiB and retention/storage; list by requested page size; other routes use a base price. Route overrides may change these. The 402 carries version, satoshis, derivation prefix and supported header/multipart transports. Header or multipart `x-bsv-payment` carries evidence. Nonce, wallet acceptance and atomic replay precede a paid response. Per-request pricing suppresses the legacy operator delivery fee on send. The quote still reports the stored legacy fee and recipient fees still apply. | The opt-in authenticated HTTP gate passes both directions for header and BRC-118 multipart with MessageBox JSON. The mixed-fee send suppresses the legacy output. High-level automatic Rust SDK handling and funded wallet settlement remain open. [Middleware](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/middleware/payment-express-middleware/src/index.ts) · [Pricing](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/config/pricing.ts) |
 | Live delivery and push | WS send carries room, message ID, recipient and body. TS client can fall back to HTTP. HTTP sends with body payment are excluded from the body-only live event; paid recipient acceptance follows the list flow. | This slice is a post-auth HTTP comparison. It adds no wallet acceptance on push and makes no hosted real-time claim. [Live-delivery source](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/security/liveDelivery.ts) |
 | `PeerPayClient` and `RemittanceAdapter` | Application messages go to `payment_inbox`, `payment_requests` and `payment_request_responses` over the ordinary routes. Payment token construction and sending, scoped incoming lookup/accept/reject, portable Atomic BEEF evidence, request permissions, HMAC request/cancel proof and fulfillment/decline/responses are separate from delivery fees. | Pending in the Rust client. Server has no dedicated PeerPay route. [PeerPayClient](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/messaging/message-box-client/src/PeerPayClient.ts) |
 | `PeerTokenClient` and `TokenSettlementAdapter` | Application tokens use `token_inbox`, `token_requests` and `token_request_responses`. Token creation, send/list/live receipt, adapter settlement and request lifecycle with proof have their own semantics. | Pending in the Rust client. Server has no dedicated PeerToken route. [PeerTokenClient](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/messaging/message-box-client/src/PeerTokenClient.ts) |
@@ -123,7 +123,35 @@ cargo test --locked --offline --test brc105_header -- --nocapture
 
 The client harness also exchanges freshly issued challenges and payments
 across both sources. The inputs use empty mailboxes, fabricated funds and
-synthetic wallet callback results. The host still needs an integration of the
-gate with authenticated HTTP, runtime pricing, and multipart. Verify a priced
-send with a recipient body fee separately, including suppression of the legacy
-operator output. PeerPay and PeerToken are separate upstream applications.
+synthetic wallet callback results.
+
+### Signed HTTP and recipient fees
+
+An embedding host opts into pricing with `HttpAuthAdapter::with_request_payments`.
+Its request pricing callback and wallet determine admission. The adapter signs
+the challenge and receipt headers and dispatches only after a free decision or
+a new paid decision. In the pinned TS MessageBox mount, auth and payment
+middleware use their defaults. Multipart is a separate middleware opt-in
+that authenticates the raw body and full boundary before restoring the inner
+JSON. The Rust fixture also opts in explicitly and retains its 4 MiB HTTP
+body limit.
+
+The loopback uses the TS SDK in both modes against Rust, and sends the
+Rust SDK's prepared header and multipart requests against TS. Both reject an exact payment replay
+with 409. In the mixed case each implementation quotes the same stored
+7-sat operator fee and 19-sat recipient fee. The priced send uses a 55-sat
+request payment and one 19-sat recipient remittance at index zero. The
+recipient reads the original BEEF, accepts synthetically and acknowledges
+the delivery. The test uses disposable SQLite databases and public identities.
+
+```sh
+cargo build --locked --offline --example http_auth_fixture
+cargo test --locked --offline --test brc105_header --test http_auth --test server_delivery_fee --test recipient_only
+```
+
+The standalone server's runtime configuration does not install a funded
+wallet or a pricing policy. Use the companion client harness for the
+loopback comparison. The Rust multipart fixture uses the SDK Peer and HTTP
+transport with the exact BRC-104 frame, since its high-level AuthFetch
+strips the multipart boundary from Content-Type. Funded settlement and the
+standalone runtime integration require separate acceptance.

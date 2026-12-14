@@ -18,6 +18,7 @@ hyper = { version = "=1.11.1", features = ["server", "http1"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }
 tokio = { version = "=1.53.1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "signal", "sync"] }
 base64 = "=0.22.1"
+memchr = "=2.8.3"
 getrandom = "=0.4.3"
 hmac = "=0.12.1"
 http = "=1.5.0"
