@@ -507,6 +507,15 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
         let mut receipt = HeaderMap::new();
         if let Some(gate) = self.payments {
             let mut multipart_payment = None;
+            if gate.supports_multipart()
+                && method == "POST"
+                && payment_multipart::is_form(content_type)
+            {
+                let Some(form) = payment_multipart::form_fields(body) else {
+                    return malformed_multipart();
+                };
+                fields = form;
+            }
             if multipart {
                 if !gate.supports_multipart() || has_header {
                     return rejected(
@@ -519,10 +528,15 @@ impl<'a, W: AuthWallet, S: AuthSessionStore> HttpAuthAdapter<'a, W, S> {
                     Ok(Some(parts)) => {
                         multipart_payment = Some(parts.payment);
                         if let Some(body) = parts.body {
-                            match parse_json(body) {
-                                Ok(restored) => fields = restored,
-                                Err(_) => return malformed_multipart(),
-                            }
+                            let restored = if parts.form {
+                                payment_multipart::form_fields(body)
+                            } else {
+                                parse_json(body).ok()
+                            };
+                            let Some(restored) = restored else {
+                                return malformed_multipart();
+                            };
+                            fields = restored;
                         }
                     }
                     Ok(None) => {}

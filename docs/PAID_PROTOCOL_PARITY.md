@@ -9,7 +9,7 @@ At review time `refs/heads/main` resolved to `0eb7779e792bfe724a8ec5c7076c59704e
 | Legacy batch `POST /sendMessage`, `sendMessageToRecipients` and its alias | One shared body with parallel recipients and IDs. Clients filter blocked recipients and bind response results to submitted pairs. For its selected rows the TS client requires one consistent per-recipient delivery fee; a positive fee is summed into the single operator output at index 0. One recipient output follows for each positively priced recipient in recipient order, starting at index 0 when delivery is free. The server supports tagged/positional allocation, validates distinct output indexes and checks fee totals per recipient. | This draft exercises two paying recipients and zero operator fee. Client plans only that class of batches. Server checks one output per fee and isolates per-recipient receipts. The aggregate operator-only and combined cases below cover blocked filtering and partial-result interpretation. All tag/multiple-output layouts and broader combinations still need separate cases. |
 | Legacy `POST /listMessages` and `POST /acknowledgeMessage` | Each paid recipient reads the original Atomic BEEF and only its allocated remittance(s). `listMessages` may call `internalizeAction` and records the outcome. `listMessagesLite` skips the wallet. Failed or skipped acceptance retains payment data. Acknowledgement is separate and owner-scoped. | Rust exposes explicit acceptance then ack. The batch fixture verifies both recipients and each output. The single split fixture covers explicit acceptance of both remittances in one wallet call. Automatic high-level handling remains open. |
 | Legacy replay and wallet recovery | Stored deliveries and permanent body-payment replay claim share a transaction. Positive operator fees also use an exact-request payment intent around wallet acceptance and recovery. A non-new operator acceptance is refused. Recipient-only batches claim permanently without an operator intent. | This draft checks replay after both acknowledgements and no delivered replay rows. The combined batch also tests exact retry after a rollback following wallet acceptance. |
-| BRC-105 request pricing on post-auth routes | Middleware runs before all nine authenticated handlers: send/list/ack, four permission endpoints and device register/list. With pricing enabled, defaults price send by recipient count, body KiB and retention/storage; list by requested page size; other routes use a base price. Route overrides may change these. The 402 carries version, satoshis, derivation prefix and supported header/multipart transports. Header or multipart `x-bsv-payment` carries evidence. Nonce, wallet acceptance and atomic replay precede a paid response. Per-request pricing suppresses the legacy operator delivery fee on send. The quote still reports the stored legacy fee and recipient fees still apply. | A typed Rust Client consumes one explicitly granted request charge. Header and BRC-118 JSON multipart pass against both ordinary handlers. Startup pricing is bounded and requires an injected wallet. The mixed-fee send suppresses the legacy output. Broader SDK retry behavior and funded settlement remain open. [Middleware](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/middleware/payment-express-middleware/src/index.ts) · [Pricing](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/config/pricing.ts) |
+| BRC-105 request pricing on post-auth routes | Middleware runs before all nine authenticated handlers: send/list/ack, four permission endpoints and device register/list. With pricing enabled, defaults price send by recipient count, body KiB and retention/storage; list by requested page size; other routes use a base price. Route overrides may change these. The 402 carries version, satoshis, derivation prefix and supported header/multipart transports. Header or multipart `x-bsv-payment` carries evidence. Nonce, wallet acceptance and atomic replay precede a paid response. Per-request pricing suppresses the legacy operator delivery fee on send. The quote still reports the stored legacy fee and recipient fees still apply. | A typed Rust Client consumes one explicitly granted request charge. Header and BRC-118 JSON and form multipart pass against both ordinary handlers. Startup pricing is bounded and requires an injected wallet. The mixed-fee send suppresses the legacy output. Broader SDK retry behavior and funded settlement remain open. [Middleware](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/middleware/payment-express-middleware/src/index.ts) · [Pricing](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/config/pricing.ts) |
 | Live delivery and push | WS send carries room, message ID, recipient and body. TS client can fall back to HTTP. HTTP sends with body payment are excluded from the body-only live event; paid recipient acceptance follows the list flow. | This slice is a post-auth HTTP comparison. It adds no wallet acceptance on push and makes no hosted real-time claim. [Live-delivery source](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/security/liveDelivery.ts) |
 | `PeerPayClient` and `RemittanceAdapter` | Application messages go to `payment_inbox`, `payment_requests` and `payment_request_responses` over the ordinary routes. Payment token construction and sending, scoped incoming lookup/accept/reject, portable Atomic BEEF evidence, request permissions, HMAC request/cancel proof and fulfillment/decline/responses are separate from delivery fees. | Pending in the Rust client. Server has no dedicated PeerPay route. [PeerPayClient](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/messaging/message-box-client/src/PeerPayClient.ts) |
 | `PeerTokenClient` and `TokenSettlementAdapter` | Application tokens use `token_inbox`, `token_requests` and `token_request_responses`. Token creation, send/list/live receipt, adapter settlement and request lifecycle with proof have their own semantics. | Pending in the Rust client. Server has no dedicated PeerToken route. [PeerTokenClient](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/messaging/message-box-client/src/PeerTokenClient.ts) |
@@ -149,8 +149,7 @@ cargo build --locked --offline --example http_auth_fixture
 cargo test --locked --offline --test brc105_header --test http_auth --test server_delivery_fee --test recipient_only
 ```
 
-The standalone server's runtime configuration does not install a funded
-wallet or a pricing policy. Use the companion client harness for the
+The standalone server does not install a funded wallet. Use the companion client harness for the
 loopback comparison. The Rust multipart fixture uses the SDK Peer and HTTP
 transport with the exact BRC-104 frame, since its high-level AuthFetch
 strips the multipart boundary from Content-Type. Funded settlement and the
@@ -163,7 +162,7 @@ startup environment snapshot and defaults to false. It reads the fixed TS
 base, per-recipient, per-KiB, retention/storage, list-page and route override
 settings when pricing is enabled. Totals above the TS safe-integer amount
 fail before a challenge. `MESSAGE_BOX_ENABLE_PAYMENT_MULTIPART` explicitly
-enables the Rust JSON multipart profile. Request pricing does not replace
+enables the Rust JSON and URL-encoded form multipart profile. Request pricing does not replace
 recipient permission fees, and quotes continue to expose stored legacy
 delivery fees.
 
@@ -185,3 +184,20 @@ cargo build --locked --offline --example http_auth_fixture
 The new loopback checks paid send and list. Other authenticated routes use
 the base price or a route override. Funded wallet acceptance, broad BRC-118
 payload types and hosted runtime configuration require separate validation.
+
+### Authenticated form and retry coverage
+
+The companion [typed client harness](https://github.com/linzhm/message-box-client-rust/pull/5)
+runs a TS SDK form list against Rust and a Rust form list against both
+receivers. The raw-body option preserves the signed bytes. After verification,
+both the initial form and the multipart body use the same UTF-8 field decoder
+before pricing. Repeated fields retain order. Rust rejects forms above 1,000
+pairs. Use JSON for numeric pagination. Text and opaque binary bodies remain
+outside this MessageBox profile.
+
+The pinned app requests no application certificates and emits no known-ID
+hint. The TS test host separately adds a signed hint and repeats the same
+challenge twice. Rust reuses one synthetic submission, obtains a 55-sat
+receipt and observes 409 on explicit replay. A separate changed-price
+challenge stops the client. Configured certificate exchange, timeout recovery
+and funded settlement remain unverified.

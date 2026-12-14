@@ -1,4 +1,4 @@
-//! MessageBox's JSON profile of the upstream authenticated BRC-118 envelope.
+//! MessageBox's JSON and form profile of the upstream authenticated BRC-118 envelope.
 use memchr::memmem::{Finder, find};
 
 pub(crate) fn is_multipart(value: &str) -> bool {
@@ -18,6 +18,7 @@ struct Part<'a> {
 pub(crate) struct PaymentParts<'a> {
     pub payment: &'a str,
     pub body: Option<&'a [u8]>,
+    pub form: bool,
 }
 
 fn boundary(content_type: &str) -> Option<&str> {
@@ -105,7 +106,23 @@ fn read_part<'a>(
     ))
 }
 
-/// Borrow the authenticated JSON parts. The transport bounds the outer body.
+pub(crate) fn is_form(content_type: &str) -> bool {
+    media_type(content_type).eq_ignore_ascii_case("application/x-www-form-urlencoded")
+}
+
+pub(crate) fn form_fields(body: &[u8]) -> Option<serde_json::Value> {
+    let input = std::str::from_utf8(body).ok()?;
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let input = input.strip_prefix('?').unwrap_or(input);
+    // Reject overflow instead of silently dropping fields before pricing.
+    if input.split('&').count() > 1000 {
+        return None;
+    }
+    let fields = crate::http_canonical::query_fields(input);
+    crate::http_canonical::valid_auth_body(&fields).then_some(fields)
+}
+
+/// Borrow the authenticated application parts. The transport bounds the outer body.
 /// An ordinary unpaid form contains no reserved payment part.
 pub(crate) fn parse<'a>(
     bytes: &'a [u8],
@@ -122,6 +139,7 @@ pub(crate) fn parse<'a>(
     let mut payment = None;
     let mut body = None;
     let mut invalid = false;
+    let mut form = false;
     for _ in 0..128 {
         let (part, next, final_part) = read_part(rest, &finder, delimiter.len()).ok_or(())?;
         match part.name {
@@ -141,7 +159,8 @@ pub(crate) fn parse<'a>(
             "body" => {
                 invalid |= !part.content_type.is_some_and(|value| {
                     let kind = media_type(value);
-                    kind.eq_ignore_ascii_case("application/json")
+                    form = is_form(kind);
+                    form || kind.eq_ignore_ascii_case("application/json")
                         || kind.to_ascii_lowercase().ends_with("+json")
                 });
                 invalid |= body.replace(part.body).is_some();
@@ -152,10 +171,27 @@ pub(crate) fn parse<'a>(
             return match payment {
                 None => Ok(None),
                 Some(_) if invalid => Err(()),
-                Some(payment) => Ok(Some(PaymentParts { payment, body })),
+                Some(payment) => Ok(Some(PaymentParts {
+                    payment,
+                    body,
+                    form,
+                })),
             };
         }
         rest = next;
     }
     Err(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn form_preserves_repeated_values_and_refuses_truncation() {
+        assert_eq!(
+            super::form_fields(b"messageBox=a+b&tag=first&tag=%2B"),
+            Some(serde_json::json!({"messageBox": "a b", "tag": ["first", "+"]}))
+        );
+        assert!(super::form_fields(&[0xff]).is_none());
+        assert!(super::form_fields("a=b&".repeat(1001).as_bytes()).is_none());
+    }
 }
