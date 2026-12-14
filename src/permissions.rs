@@ -1,9 +1,7 @@
 //! Recipient-owned permission storage. Authentication remains the embedding
 //! application's responsibility; request fields never select the owner.
 
-use super::{
-    ApiResponse, ApiResult, Decision, Identity, MessageBox, canonical_key, exact_text, js_trim,
-};
+use super::{ApiResponse, ApiResult, Identity, MessageBox, canonical_key, exact_text, js_trim};
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -314,23 +312,15 @@ impl MessageBox {
         }
     }
 
-    pub(super) async fn recipient_decision(
+    pub(super) async fn recipient_delivery_fee(
         &self,
         sender: &Identity,
         recipient: &str,
         box_name: &str,
-    ) -> ApiResult<Decision> {
-        // Exact sender overrides box-wide scope. Defaults are computed, never
-        // persisted as implicit user preferences on a read/send path.
-        let fee = self
-            .recipient_fee(sender, recipient, box_name)
+    ) -> ApiResult<i64> {
+        self.recipient_fee(sender, recipient, box_name)
             .await
-            .map_err(|_| policy_unavailable())?;
-        Ok(match fee {
-            -1 => Decision::Blocked,
-            0 => Decision::Free,
-            _ => Decision::PaymentRequired,
-        })
+            .map_err(|_| policy_unavailable())
     }
 }
 

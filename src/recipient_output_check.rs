@@ -4,7 +4,7 @@
 //! metadata only. It does not parse or verify a transaction, check its chain,
 //! call a wallet or authorize payment. A caller must validate the original
 //! BEEF and bind the supplied groups to the authenticated request and fee
-//! policy. The HTTP route does not invoke this module.
+//! policy.
 use crate::{
     Identity, brc29_recipient_script::derive_recipient_script,
     transaction_frame::TransactionOutputFrame,

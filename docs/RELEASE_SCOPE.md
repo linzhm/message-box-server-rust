@@ -50,9 +50,10 @@ The OpenAPI/client contracts must be checked separately from raw server equality
 - The FCM provider and credential assembly are implemented; real provider acceptance,
   device receipt and notification display remain unverified. Tests use synthetic
   credentials/loopback services. Firebase is disabled unless explicitly configured.
-- Payment compatibility is deferred. Parsing/verification helpers do not accept
-  delivery payments; positive fees and explicit payments are refused by supported
-  business routes. No paid delivery, wallet settlement or chain acceptance is claimed.
+- An embedding host may enable [single-recipient fee delivery](RECIPIENT_PAYMENT.md)
+  at zero operator fee with a trusted transaction verifier. The standalone
+  executable has no such verifier. Real settlement and chain acceptance remain
+  unverified.
 - Hyper's 1000-total-header parser cap has separate byte/time limits. Historical
   fixed-SDK attempts at 999+ headers failed before sending because of a client
   encoding limit. They are not evidence of successful signed requests at that size.

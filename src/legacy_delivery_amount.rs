@@ -8,6 +8,7 @@ use crate::{
         BumpBeefEntry, normalize_regular_bump_atomic_beef, parse_atomic_beef_with_regular_bumps,
     },
     beef_subset::normalize_acyclic_atomic_beef,
+    transaction_frame::TransactionFrame,
 };
 use serde_json::Value;
 
@@ -17,21 +18,7 @@ use serde_json::Value;
 /// subject graph; normalization is never substituted for the original packet.
 /// The pinned SDK accepts additional BEEF/BUMP shapes that this function rejects.
 pub fn inspect_legacy_delivery_output(raw: &[u8], remittance: &Value, fee: u64) -> Option<bool> {
-    let original = parse_atomic_beef_with_regular_bumps(raw)?;
-    let normalized =
-        normalize_acyclic_atomic_beef(raw).or_else(|| normalize_regular_bump_atomic_beef(raw))?;
-    let selected = parse_atomic_beef_with_regular_bumps(&normalized)?;
-    if original.atomic_txid != selected.atomic_txid
-        || original.entries.len() != selected.entries.len()
-    {
-        return None;
-    }
-    let subject = original.entries.iter().find_map(|entry| match entry {
-        BumpBeefEntry::Raw { transaction, .. } if transaction.txid == original.atomic_txid => {
-            Some(transaction)
-        }
-        _ => None,
-    })?;
+    let subject = ordinary_payment_subject(raw)?;
     if !(1..=9_007_199_254_740_991).contains(&fee)
         || remittance.get("protocol").and_then(Value::as_str) != Some("wallet payment")
     {
@@ -48,4 +35,22 @@ pub fn inspect_legacy_delivery_output(raw: &[u8], remittance: &Value, fee: u64) 
             .and_then(|i| subject.outputs.get(i))
             .is_some_and(|output| output.satoshis >= fee),
     )
+}
+
+pub(crate) fn ordinary_payment_subject(raw: &[u8]) -> Option<TransactionFrame> {
+    let original = parse_atomic_beef_with_regular_bumps(raw)?;
+    let normalized =
+        normalize_acyclic_atomic_beef(raw).or_else(|| normalize_regular_bump_atomic_beef(raw))?;
+    let selected = parse_atomic_beef_with_regular_bumps(&normalized)?;
+    if original.atomic_txid != selected.atomic_txid
+        || original.entries.len() != selected.entries.len()
+    {
+        return None;
+    }
+    original.entries.into_iter().find_map(|entry| match entry {
+        BumpBeefEntry::Raw { transaction, .. } if transaction.txid == original.atomic_txid => {
+            Some(transaction)
+        }
+        _ => None,
+    })
 }

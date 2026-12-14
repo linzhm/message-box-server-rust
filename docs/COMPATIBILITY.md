@@ -4,7 +4,8 @@
 
 Baseline: `bsv-blockchain/ts-stack` commit
 `52d36a5ab1ae7cb9e3243ff4147558bcccde3c07`, `infra/message-box-server`, package
-version **1.1.59**. All upstream links below use that immutable commit.
+version **1.1.59**. All upstream links below use that immutable commit. The
+[embedded recipient-only path](RECIPIENT_PAYMENT.md) uses a separate, newer source pin.
 
 The claim is **a source-derived application-contract subset**, verified by Rust
 integration tests and selected fixed Git-source SDK/MessageBoxClient loopback

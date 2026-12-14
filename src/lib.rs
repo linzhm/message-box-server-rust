@@ -41,6 +41,7 @@ mod permissions;
 pub mod public_health;
 pub mod recipient_allocation;
 pub mod recipient_output_check;
+pub mod recipient_payment;
 pub mod regular_bump;
 pub mod resource_config;
 pub mod runtime_config;
@@ -232,12 +233,17 @@ impl ApiResponse {
 }
 type ApiResult<T> = Result<T, ApiResponse>;
 
+fn unsupported_payment(description: &str) -> ApiResponse {
+    ApiResponse::error(501, "ERR_PAYMENT_NOT_IMPLEMENTED", description)
+}
+
 pub struct MessageBox {
     pool: SqlitePool,
     policy: Arc<dyn DeliveryPolicy>,
     fee_source: server_fees::DeliveryFeeSource,
     limits: Limits,
     fcm: Option<fcm_delivery::FcmConfiguration>,
+    recipient_verifier: Option<Arc<dyn recipient_payment::RecipientPaymentVerifier>>,
     resources: Option<runtime_resources::RuntimeResources>,
 }
 impl MessageBox {
@@ -330,9 +336,19 @@ impl MessageBox {
             fee_source: server_fees::DeliveryFeeSource::default(),
             limits,
             fcm: None,
+            recipient_verifier: None,
             resources: None,
         })
     }
+    /// Enable verified single-recipient body payments at zero operator fee.
+    pub fn with_recipient_payment_verifier(
+        mut self,
+        verifier: Arc<dyn recipient_payment::RecipientPaymentVerifier>,
+    ) -> Self {
+        self.recipient_verifier = Some(verifier);
+        self
+    }
+
     /// Probe only the application SQLite connection, as the upstream readiness
     /// route does. This is not a wallet, authentication or chain health check.
     pub async fn database_ready(&self) -> bool {
@@ -450,11 +466,9 @@ impl MessageBox {
                 )
             }),
         )?;
-        // No payment field is ignored or reported as accepted, including null.
-        if request.get("payment").is_some() {
-            return Err(ApiResponse::error(
-                501,
-                "ERR_PAYMENT_NOT_IMPLEMENTED",
+        let supplied_payment = request.get("payment");
+        if supplied_payment.is_some() && self.recipient_verifier.is_none() {
+            return Err(unsupported_payment(
                 "Payment processing is not implemented by the Rust core.",
             ));
         }
@@ -469,7 +483,8 @@ impl MessageBox {
             server_fees::DeliveryFeeSource::HostPolicy => None,
         };
         let mut blocked = vec![];
-        let mut requires_payment = false;
+        let mut policy_requires_payment = false;
+        let mut recipient_fee = 0;
         for recipient in &message.recipients {
             let server_decision = self
                 .policy
@@ -481,18 +496,14 @@ impl MessageBox {
                         "Delivery policy is unavailable.",
                     )
                 })?;
-            let recipient_decision = self
-                .recipient_decision(sender, recipient, &message.message_box)
+            let fee = self
+                .recipient_delivery_fee(sender, recipient, &message.message_box)
                 .await?;
-            // Both policies apply. A stored allow can never bypass a server
-            // restriction, nor can a server allow bypass the recipient's block.
-            if server_decision == Decision::Blocked || recipient_decision == Decision::Blocked {
+            if server_decision == Decision::Blocked || fee == -1 {
                 blocked.push(recipient.clone());
-            } else if server_decision == Decision::PaymentRequired
-                || recipient_decision == Decision::PaymentRequired
-            {
-                requires_payment = true;
             }
+            policy_requires_payment |= server_decision == Decision::PaymentRequired;
+            recipient_fee = recipient_fee.max(fee);
         }
         if !blocked.is_empty() {
             let mut error = ApiResponse::error(
@@ -503,9 +514,7 @@ impl MessageBox {
             error.body["blockedRecipients"] = json!(blocked);
             return Err(error);
         }
-        // The delivery fee is authoritative independently of the additional
-        // admission policy. Fail closed if the host cannot supply a valid fee;
-        // this core does not yet verify or accept payment.
+        // The delivery fee is authoritative independently of recipient fees.
         let delivery_fee = match table_fee {
             Some(fee) => fee,
             None => self
@@ -519,14 +528,39 @@ impl MessageBox {
                     )
                 })?,
         };
-        if requires_payment || delivery_fee > 0 {
-            return Err(ApiResponse::error(
-                501,
-                "ERR_PAYMENT_NOT_IMPLEMENTED",
-                "Delivery requires payment, which is not implemented by the Rust core.",
-            ));
+        let payment = match self.recipient_verifier.as_deref() {
+            Some(verifier)
+                if recipient_fee > 0
+                    && delivery_fee == 0
+                    && !policy_requires_payment
+                    && message.recipients.len() == 1 =>
+            {
+                Some(
+                    recipient_payment::RecipientPayment::prepare(
+                        supplied_payment,
+                        &message.recipients,
+                        recipient_fee as u64,
+                        verifier,
+                    )
+                    .await?,
+                )
+            }
+            _ if recipient_fee > 0
+                || delivery_fee > 0
+                || policy_requires_payment
+                || supplied_payment.is_some() =>
+            {
+                return Err(unsupported_payment(
+                    "Delivery requires payment, which is not implemented by the Rust core.",
+                ));
+            }
+            _ => None,
+        };
+        let mut body = json!({"message":message.body});
+        if let Some(payment) = &payment {
+            body["payment"] = payment.envelope.clone();
         }
-        let body = json!({"message":message.body}).to_string();
+        let body = body.to_string();
         let body_bytes = i64::try_from(body.len()).map_err(|_| internal("send"))?;
         let now = Utc::now();
         let now_ms = now.timestamp_millis();
@@ -587,6 +621,9 @@ impl MessageBox {
                 }
                 return Err(internal("send"));
             }
+        }
+        if let Some(payment) = &payment {
+            payment.claim(&mut tx).await?;
         }
         tx.commit().await.map_err(|_| internal("send"))?;
         if message.message_box == "notifications"
