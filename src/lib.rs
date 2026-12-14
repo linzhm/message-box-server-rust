@@ -32,6 +32,7 @@ pub mod legacy_delivery_amount;
 pub mod local_auth_wallet;
 pub mod operator_payment;
 pub mod payment_candidate;
+pub mod payment_challenge;
 pub mod payment_header;
 mod payment_index;
 pub mod payment_intent_digest;

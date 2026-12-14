@@ -1,0 +1,28 @@
+{
+  "upstream": "0eb7779e792bfe724a8ec5c7076c59704eccc414",
+  "operator": "03774ae7f858a9411e5ef4246b70c65aac5649980be5c17891bbec17895da008cb",
+  "sender": "03421f5fc9a21065445c96fdb91c0c1e2f2431741c72713b4b99ddcb316f31e9fc",
+  "price": 55,
+  "path": "/listMessages",
+  "body": {
+    "messageBox": "brc105-fixture",
+    "limit": 1
+  },
+  "challenge": {
+    "status": 402,
+    "headers": {
+      "x-bsv-payment-version": "1.0",
+      "x-bsv-payment-satoshis-required": "55",
+      "x-bsv-payment-derivation-prefix": "gjB0a1k1PF/q33Uge2jJFLMyTdEaDqiNCbmGEILag+pqriHwOh/11HOe8EVAVTLo",
+      "x-bsv-payment-transports": "header"
+    },
+    "body": {
+      "status": "error",
+      "code": "ERR_PAYMENT_REQUIRED",
+      "satoshisRequired": 55,
+      "description": "A BSV payment is required. Provide the X-BSV-Payment header."
+    }
+  },
+  "rawHeader": "{\"derivationPrefix\":\"gjB0a1k1PF/q33Uge2jJFLMyTdEaDqiNCbmGEILag+pqriHwOh/11HOe8EVAVTLo\",\"derivationSuffix\":\"iGkHXQcl185BnT/zqFNkvDj2ZJibxLaQGekjcQyH/N2Fkd+atzRFfhwOl6uvjau2\",\"transaction\":\"AQEBAWxKgmshXG9MyNP3MvJayRGXScJDb9Elu4UtUbm4mLbkAQC+7wACAQAAAAAB6AMAAAAAAAABUQAAAAAAAQAAAAFPMXdNbcUdiLS9bH9NTHaLvJhkbzBV+ImugRn1BWDwkgAAAAAA/////wE3AAAAAAAAABl2qRRJbSHAEoJi2jyPWH4ZME8nGSZQGYisAAAAAAA=\"}",
+  "txid": "e4b698b8b9512d85bb25d16f43c2499711c95af232f7d3c84c6f5c216b824a6c"
+}

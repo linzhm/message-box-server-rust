@@ -8,8 +8,8 @@ impl MessageBox {
     /// Dispatches the implemented method/path pairs using already-parsed fields.
     ///
     /// The caller must resolve or strip any routing prefix, parse the request, and verify
-    /// authentication before invoking this post-middleware seam. Payment middleware
-    /// is not implemented, and the core still refuses payment fields.
+    /// authentication before invoking this post-middleware seam. Hosts using
+    /// the separate request-payment gate must call it before dispatch.
     /// `identity` must come from proof verified by that middleware, never from a
     /// request field or an unverified header. `None` means no route was matched;
     /// the outer framework determines its own response. HEAD and other framework
