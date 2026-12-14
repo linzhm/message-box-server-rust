@@ -1,0 +1,420 @@
+{
+  "upstream": "0eb7779e792bfe724a8ec5c7076c59704eccc414",
+  "sender": "03421f5fc9a21065445c96fdb91c0c1e2f2431741c72713b4b99ddcb316f31e9fc",
+  "operator": "03774ae7f858a9411e5ef4246b70c65aac5649980be5c17891bbec17895da008cb",
+  "recipients": [
+    "021697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+    "025d045857332d5b9e541514731622af8d60c180165d971a61e06b70a9b3834765"
+  ],
+  "fees": [
+    19,
+    23
+  ],
+  "ids": [
+    "1111111111111111111111111111111111111111111111111111111111111111",
+    "2222222222222222222222222222222222222222222222222222222222222222"
+  ],
+  "ciphertext": "AAECAwQFBgcICQ==",
+  "operatorFee": 37,
+  "blocked": [
+    "02caf754272dc84563b0352b7a14311af55d245315ace27c65369e15f7151d41d1"
+  ],
+  "quotedRecipients": [
+    "021697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+    "025d045857332d5b9e541514731622af8d60c180165d971a61e06b70a9b3834765",
+    "02caf754272dc84563b0352b7a14311af55d245315ace27c65369e15f7151d41d1"
+  ],
+  "request": {
+    "message": {
+      "recipients": [
+        "021697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+        "025d045857332d5b9e541514731622af8d60c180165d971a61e06b70a9b3834765"
+      ],
+      "messageBox": "combined-paid-batch-v1",
+      "messageId": [
+        "1111111111111111111111111111111111111111111111111111111111111111",
+        "2222222222222222222222222222222222222222222222222222222222222222"
+      ],
+      "body": "{\"encryptedMessage\":\"AAECAwQFBgcICQ==\"}"
+    },
+    "payment": {
+      "tx": [
+        1,
+        1,
+        1,
+        1,
+        158,
+        77,
+        251,
+        58,
+        79,
+        29,
+        129,
+        252,
+        0,
+        185,
+        211,
+        192,
+        72,
+        116,
+        203,
+        93,
+        157,
+        241,
+        83,
+        252,
+        221,
+        111,
+        45,
+        14,
+        72,
+        252,
+        205,
+        6,
+        24,
+        181,
+        3,
+        232,
+        1,
+        0,
+        190,
+        239,
+        0,
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        232,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        81,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        79,
+        49,
+        119,
+        77,
+        109,
+        197,
+        29,
+        136,
+        180,
+        189,
+        108,
+        127,
+        77,
+        76,
+        118,
+        139,
+        188,
+        152,
+        100,
+        111,
+        48,
+        85,
+        248,
+        137,
+        174,
+        129,
+        25,
+        245,
+        5,
+        96,
+        240,
+        146,
+        0,
+        0,
+        0,
+        0,
+        0,
+        255,
+        255,
+        255,
+        255,
+        3,
+        74,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        25,
+        118,
+        169,
+        20,
+        63,
+        253,
+        163,
+        222,
+        210,
+        241,
+        13,
+        153,
+        167,
+        101,
+        38,
+        100,
+        236,
+        242,
+        106,
+        15,
+        40,
+        143,
+        235,
+        157,
+        136,
+        172,
+        19,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        25,
+        118,
+        169,
+        20,
+        75,
+        132,
+        33,
+        209,
+        208,
+        54,
+        137,
+        199,
+        177,
+        233,
+        112,
+        212,
+        192,
+        23,
+        100,
+        249,
+        100,
+        141,
+        143,
+        152,
+        136,
+        172,
+        23,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        25,
+        118,
+        169,
+        20,
+        244,
+        101,
+        173,
+        38,
+        168,
+        81,
+        150,
+        140,
+        129,
+        164,
+        119,
+        115,
+        14,
+        57,
+        39,
+        93,
+        207,
+        8,
+        140,
+        181,
+        136,
+        172,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "outputs": [
+        {
+          "outputIndex": 0,
+          "protocol": "wallet payment",
+          "paymentRemittance": {
+            "derivationPrefix": "TSmbJ7qGPiGptnwLrgpu6dkb9me2Dd59mqUyaLGRCtk=",
+            "derivationSuffix": "0wUytsdE+3L77MOGj8ax8wimHZwySH2r3zVh3WfZnG4=",
+            "senderIdentityKey": "03421f5fc9a21065445c96fdb91c0c1e2f2431741c72713b4b99ddcb316f31e9fc"
+          }
+        },
+        {
+          "outputIndex": 1,
+          "protocol": "wallet payment",
+          "paymentRemittance": {
+            "derivationPrefix": "vNJ6lU2aNWfMp0MahpJ6LOeTpn0zSXnDU2sbD2Ee5F4=",
+            "derivationSuffix": "Ne+xQV0I7QmScf4SDzzVc0pyHyNxtBK4gq47MCyc15E=",
+            "senderIdentityKey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+          }
+        },
+        {
+          "outputIndex": 2,
+          "protocol": "wallet payment",
+          "paymentRemittance": {
+            "derivationPrefix": "29iANs9+BO5ARwphh1XgOQQ5FM4IU9xW1a/mCzXYhKE=",
+            "derivationSuffix": "MUGsHPIQV0XXM6fvSPL/DO6r2GJVTGSHsQt5CMtbbh0=",
+            "senderIdentityKey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+          }
+        }
+      ],
+      "description": "MessageBox delivery payment (batch)"
+    }
+  },
+  "quote": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "description": "Message delivery quotes generated for 3 recipients.",
+      "quotesByRecipient": [
+        {
+          "recipient": "021697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+          "messageBox": "combined-paid-batch-v1",
+          "deliveryFee": 37,
+          "recipientFee": 19,
+          "status": "payment_required"
+        },
+        {
+          "recipient": "025d045857332d5b9e541514731622af8d60c180165d971a61e06b70a9b3834765",
+          "messageBox": "combined-paid-batch-v1",
+          "deliveryFee": 37,
+          "recipientFee": 23,
+          "status": "payment_required"
+        },
+        {
+          "recipient": "02caf754272dc84563b0352b7a14311af55d245315ace27c65369e15f7151d41d1",
+          "messageBox": "combined-paid-batch-v1",
+          "deliveryFee": 37,
+          "recipientFee": -1,
+          "status": "blocked"
+        }
+      ],
+      "blockedRecipients": [
+        "02caf754272dc84563b0352b7a14311af55d245315ace27c65369e15f7151d41d1"
+      ],
+      "totals": {
+        "deliveryFees": 111,
+        "recipientFees": 42,
+        "totalForPayableRecipients": 153
+      }
+    }
+  },
+  "sent": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "message": "Your message has been sent to 2 recipient(s).",
+      "results": [
+        {
+          "recipient": "021697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+          "messageId": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "recipient": "025d045857332d5b9e541514731622af8d60c180165d971a61e06b70a9b3834765",
+          "messageId": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      ]
+    }
+  },
+  "listed": [
+    {
+      "status": 200,
+      "body": {
+        "status": "success",
+        "messages": [
+          {
+            "messageId": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body": "{\"message\":\"{\\\"encryptedMessage\\\":\\\"AAECAwQFBgcICQ==\\\"}\",\"payment\":{\"tx\":[1,1,1,1,158,77,251,58,79,29,129,252,0,185,211,192,72,116,203,93,157,241,83,252,221,111,45,14,72,252,205,6,24,181,3,232,1,0,190,239,0,2,1,0,0,0,0,1,232,3,0,0,0,0,0,0,1,81,0,0,0,0,0,1,0,0,0,1,79,49,119,77,109,197,29,136,180,189,108,127,77,76,118,139,188,152,100,111,48,85,248,137,174,129,25,245,5,96,240,146,0,0,0,0,0,255,255,255,255,3,74,0,0,0,0,0,0,0,25,118,169,20,63,253,163,222,210,241,13,153,167,101,38,100,236,242,106,15,40,143,235,157,136,172,19,0,0,0,0,0,0,0,25,118,169,20,75,132,33,209,208,54,137,199,177,233,112,212,192,23,100,249,100,141,143,152,136,172,23,0,0,0,0,0,0,0,25,118,169,20,244,101,173,38,168,81,150,140,129,164,119,115,14,57,39,93,207,8,140,181,136,172,0,0,0,0,0],\"outputs\":[{\"outputIndex\":1,\"protocol\":\"wallet payment\",\"paymentRemittance\":{\"derivationPrefix\":\"vNJ6lU2aNWfMp0MahpJ6LOeTpn0zSXnDU2sbD2Ee5F4=\",\"derivationSuffix\":\"Ne+xQV0I7QmScf4SDzzVc0pyHyNxtBK4gq47MCyc15E=\",\"senderIdentityKey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\"}}],\"description\":\"MessageBox delivery payment (batch)\"}}",
+            "sender": "03421f5fc9a21065445c96fdb91c0c1e2f2431741c72713b4b99ddcb316f31e9fc",
+            "createdAt": "2026-12-14T05:02:02.361Z",
+            "updatedAt": "2026-12-14T05:02:02.361Z"
+          }
+        ],
+        "limit": 1000,
+        "offset": 0,
+        "nextOffset": 1,
+        "hasMore": false
+      }
+    },
+    {
+      "status": 200,
+      "body": {
+        "status": "success",
+        "messages": [
+          {
+            "messageId": "2222222222222222222222222222222222222222222222222222222222222222",
+            "body": "{\"message\":\"{\\\"encryptedMessage\\\":\\\"AAECAwQFBgcICQ==\\\"}\",\"payment\":{\"tx\":[1,1,1,1,158,77,251,58,79,29,129,252,0,185,211,192,72,116,203,93,157,241,83,252,221,111,45,14,72,252,205,6,24,181,3,232,1,0,190,239,0,2,1,0,0,0,0,1,232,3,0,0,0,0,0,0,1,81,0,0,0,0,0,1,0,0,0,1,79,49,119,77,109,197,29,136,180,189,108,127,77,76,118,139,188,152,100,111,48,85,248,137,174,129,25,245,5,96,240,146,0,0,0,0,0,255,255,255,255,3,74,0,0,0,0,0,0,0,25,118,169,20,63,253,163,222,210,241,13,153,167,101,38,100,236,242,106,15,40,143,235,157,136,172,19,0,0,0,0,0,0,0,25,118,169,20,75,132,33,209,208,54,137,199,177,233,112,212,192,23,100,249,100,141,143,152,136,172,23,0,0,0,0,0,0,0,25,118,169,20,244,101,173,38,168,81,150,140,129,164,119,115,14,57,39,93,207,8,140,181,136,172,0,0,0,0,0],\"outputs\":[{\"outputIndex\":2,\"protocol\":\"wallet payment\",\"paymentRemittance\":{\"derivationPrefix\":\"29iANs9+BO5ARwphh1XgOQQ5FM4IU9xW1a/mCzXYhKE=\",\"derivationSuffix\":\"MUGsHPIQV0XXM6fvSPL/DO6r2GJVTGSHsQt5CMtbbh0=\",\"senderIdentityKey\":\"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\"}}],\"description\":\"MessageBox delivery payment (batch)\"}}",
+            "sender": "03421f5fc9a21065445c96fdb91c0c1e2f2431741c72713b4b99ddcb316f31e9fc",
+            "createdAt": "2026-12-14T05:02:02.361Z",
+            "updatedAt": "2026-12-14T05:02:02.361Z"
+          }
+        ],
+        "limit": 1000,
+        "offset": 0,
+        "nextOffset": 1,
+        "hasMore": false
+      }
+    }
+  ],
+  "acknowledged": [
+    {
+      "status": 200,
+      "body": {
+        "status": "success"
+      }
+    },
+    {
+      "status": 200,
+      "body": {
+        "status": "success"
+      }
+    }
+  ],
+  "partial": {
+    "status": "partial",
+    "description": "Sent to 1 recipients; 1 failed; 1 blocked.",
+    "sent": [
+      {
+        "recipient": "021697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+        "messageId": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    ],
+    "blocked": [
+      "02caf754272dc84563b0352b7a14311af55d245315ace27c65369e15f7151d41d1"
+    ],
+    "failed": [],
+    "totals": {
+      "deliveryFees": 111,
+      "recipientFees": 42,
+      "totalForPayableRecipients": 153
+    }
+  }
+}

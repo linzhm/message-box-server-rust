@@ -1,6 +1,6 @@
-//! Offline durable state for legacy message payment intents.
+//! Durable state for legacy message payment intents.
 //!
-//! This is not connected to the message route or any wallet. The caller must
+//! The caller must
 //! derive the canonical lowercase transaction ID from the verified transaction
 //! and derive the digest from an authenticated, validated request using the pinned
 //! upstream serialization, not trust a digest supplied by a client. The caller
@@ -51,6 +51,10 @@ pub struct SqlitePaymentIntentStore {
     pool: SqlitePool,
 }
 impl SqlitePaymentIntentStore {
+    pub(crate) fn from_pool(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
     /// Open a Rust-owned database file. The embedding app is responsible for
     /// using its intended durable MessageBox database and SQLite filesystem.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, sqlx::Error> {
