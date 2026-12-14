@@ -36,7 +36,7 @@ pub(crate) struct PreparedPayment<'a> {
     operator: Option<OperatorPayment<'a>>,
     transaction_id: String,
     envelope: Value,
-    outputs_by_recipient: HashMap<String, [Value; 1]>,
+    outputs_by_recipient: HashMap<String, Vec<Value>>,
 }
 
 impl<'a> PreparedPayment<'a> {
@@ -67,10 +67,8 @@ impl<'a> PreparedPayment<'a> {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err(invalid_data());
         }
-        if outputs.len() > fees.len() + usize::from(adapters.delivery_fee > 0) {
-            return Err(crate::unsupported_payment(
-                "Only one output per fee is supported.",
-            ));
+        if outputs.len() > 10_000 {
+            return Err(invalid_data());
         }
         let tx = bytes
             .iter()
@@ -134,18 +132,18 @@ impl<'a> PreparedPayment<'a> {
                 ApiResponse::error(
                     400,
                     error.code().unwrap_or("ERR_INVALID_RECIPIENT_PAYMENT"),
-                    "Expected one payment output for each paid recipient.",
+                    "Expected payment outputs for each paid recipient.",
                 )
             })?;
         let allocated_outputs = allocation
             .into_iter()
-            .map(|indices| match indices.as_slice() {
-                [index] => Ok([recipient_outputs[*index].clone()]),
-                _ => Err(crate::unsupported_payment(
-                    "Only one output per fee is supported.",
-                )),
+            .map(|positions| {
+                positions
+                    .into_iter()
+                    .map(|position| recipient_outputs[position].clone())
+                    .collect::<Vec<_>>()
             })
-            .collect::<ApiResult<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         let identities = recipients
             .iter()
             .map(|recipient| Identity::from_verified_key(recipient).map_err(|_| invalid_data()))

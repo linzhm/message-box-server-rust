@@ -5,9 +5,9 @@ At review time `refs/heads/main` resolved to `0eb7779e792bfe724a8ec5c7076c59704e
 | TS entry and layer | Actual contract at the pin | Rust review status |
 | --- | --- | --- |
 | `GET /permissions/quote`, `GET /permissions/get` and `/list`, `POST /permissions/set` | Quote supports one recipient or repeated `recipient` values. Sender-specific overrides precede box-wide permissions. The single response has `quote`; the batch response has per-recipient fee and status, blocked recipients and totals. Recipient fees are independent of the server fee. | Server routes and single quote exist at the base. New client validates the paid-batch quote's exact recipient and box scope, positive recipient fee and zero delivery fee, then checks one total cap. Full blocked and mixed-fee planning remains open. |
-| Legacy `POST /sendMessage`, TS `sendMessage` | Combinations are free, operator-only, recipient-only and both. One Atomic BEEF carries wallet-payment remittances. The optional first operator remittance is bound to the authenticated sender. The recipient remittance uses the public BRC-29 anyone identity. For a positive delivery fee the server calls operator `internalizeAction`; recipient output amounts/scripts and the original BEEF are verified. | The public parent drafts cover the recipient-only single send. The server shares the operator acceptance path with batches. The standalone operator single-send client case remains pending. |
+| Legacy `POST /sendMessage`, TS `sendMessage` | Combinations are free, operator-only, recipient-only and both. One Atomic BEEF carries wallet-payment remittances. The optional first operator remittance is bound to the authenticated sender. The recipient remittance uses the public BRC-29 anyone identity. For a positive delivery fee the server calls operator `internalizeAction`; recipient output amounts/scripts and the original BEEF are verified. | Four client/server combinations cover the canonical operator-only and combined single-send layouts. The paid Rust client accepts a single quote and the server shares operator acceptance and recovery with batches. A tagged split of one recipient fee is covered separately. |
 | Legacy batch `POST /sendMessage`, `sendMessageToRecipients` and its alias | One shared body with parallel recipients and IDs. Clients filter blocked recipients and bind response results to submitted pairs. For its selected rows the TS client requires one consistent per-recipient delivery fee; a positive fee is summed into the single operator output at index 0. One recipient output follows for each positively priced recipient in recipient order, starting at index 0 when delivery is free. The server supports tagged/positional allocation, validates distinct output indexes and checks fee totals per recipient. | This draft exercises two paying recipients and zero operator fee. Client plans only that class of batches. Server checks one output per fee and isolates per-recipient receipts. The aggregate operator-only and combined cases below cover blocked filtering and partial-result interpretation. All tag/multiple-output layouts and broader combinations still need separate cases. |
-| Legacy `POST /listMessages` and `POST /acknowledgeMessage` | Each paid recipient reads the original Atomic BEEF and only its allocated remittance(s). `listMessages` may call `internalizeAction` and records the outcome. `listMessagesLite` skips the wallet. Failed or skipped acceptance retains payment data. Acknowledgement is separate and owner-scoped. | In these single and batch cases Rust exposes explicit acceptance then ack. The batch fixture verifies both recipients and each output. Automatic high-level handling and multiple remittances in one receipt remain open. |
+| Legacy `POST /listMessages` and `POST /acknowledgeMessage` | Each paid recipient reads the original Atomic BEEF and only its allocated remittance(s). `listMessages` may call `internalizeAction` and records the outcome. `listMessagesLite` skips the wallet. Failed or skipped acceptance retains payment data. Acknowledgement is separate and owner-scoped. | Rust exposes explicit acceptance then ack. The batch fixture verifies both recipients and each output. The single split fixture covers explicit acceptance of both remittances in one wallet call. Automatic high-level handling remains open. |
 | Legacy replay and wallet recovery | Stored deliveries and permanent body-payment replay claim share a transaction. Positive operator fees also use an exact-request payment intent around wallet acceptance and recovery. A non-new operator acceptance is refused. Recipient-only batches claim permanently without an operator intent. | This draft checks replay after both acknowledgements and no delivered replay rows. The combined batch also tests exact retry after a rollback following wallet acceptance. |
 | BRC-105 request pricing on post-auth routes | Middleware runs before all nine authenticated handlers: send/list/ack, four permission endpoints and device register/list. With pricing enabled, defaults price send by recipient count, body KiB and retention/storage; list by requested page size; other routes use a base price. Route overrides may change these. The 402 carries version, satoshis, derivation prefix and supported header/multipart transports. Header or multipart `x-bsv-payment` carries evidence. Nonce, wallet acceptance and atomic replay precede a paid response. Per-request pricing sets the legacy operator delivery fee to zero; recipient body fees still apply. | Rust has offline parsing/replay primitives. Mounted priced HTTP, challenge/receipt handling, SDK wallet authorization and interaction with recipient body fees are pending. [Middleware](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/middleware/payment-express-middleware/src/index.ts) · [Pricing](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/config/pricing.ts) |
 | Live delivery and push | WS send carries room, message ID, recipient and body. TS client can fall back to HTTP. HTTP sends with body payment are excluded from the body-only live event; paid recipient acceptance follows the list flow. | This slice is a post-auth HTTP comparison. It adds no wallet acceptance on push and makes no hosted real-time claim. [Live-delivery source](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/security/liveDelivery.ts) |
@@ -78,12 +78,32 @@ The new Rust handler preserves the baseline free, recipient-only single and
 recipient-only batch paths. The public Client exposes `prepare_legacy_batch`
 and `send_legacy_batch`. It validates the paid quote's authenticated operator,
 the payment bound and each observed result pair. The caller checks the
-intended operator, owns approval and supplies Atomic BEEF. A stand-alone
-single-send operator Client API, all-blocked and transport error result
-shape parity, and the full multiple-recipient-output variants are still open.
+intended operator, owns approval and supplies Atomic BEEF. All-blocked and transport error result shape parity and the remaining
+multiple-recipient-output variants are still open.
 
 ```sh
 MESSAGEBOX_COMBINED_BATCH_RUST_REQUEST="$combined_capture" MESSAGEBOX_OPERATOR_BATCH_RUST_REQUEST="$operator_capture" cargo test --locked --offline --test recipient_batch -- --nocapture
+```
+
+## Legacy operator-fee single send
+
+The same pin exercises a 37-sat operator-only send and a 37/19-sat combined
+send through all four source client/route pairs. In the combined send the
+operator uses index 0, the recipient uses index 1, and trailing unassigned
+change is preserved in the original Atomic BEEF. A TS handler fixture also
+splits the recipient fee into tagged 9- and 10-sat outputs. The recipient sees
+both remittances in one callback before acknowledgement. Free and recipient-only
+sends retain their existing entry points.
+
+In both post-auth handlers an injected replay-write failure after synthetic
+operator acceptance rolls back delivery. An identical retry delivers using
+the stored acceptance, and a replay after completion is refused. The wallet,
+transaction inputs and identities are synthetic. This verifies the named
+wire layouts and recovery in the handlers.
+
+```sh
+cargo test --locked --offline --test legacy_single -- --nocapture
+MESSAGEBOX_COMBINED_SINGLE_RUST_REQUEST="$combined_capture" MESSAGEBOX_OPERATOR_SINGLE_RUST_REQUEST="$operator_capture" cargo test --locked --offline --test legacy_single -- --nocapture
 ```
 
 The next independent BRC-105 acceptance should exercise an authenticated
