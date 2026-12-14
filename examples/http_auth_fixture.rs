@@ -71,6 +71,13 @@ mod fixture {
         }
         let result = handle_http_stream(&adapter, req).await;
         let (parts, body) = result.into_parts();
+        // Delay only after payment admission, the route and response signing.
+        if std::env::var_os("AUTH_TEST_DELAY_PAID_RECEIPT").is_some()
+            && parts.status.is_success()
+            && parts.headers.contains_key("x-bsv-payment-satoshis-paid")
+        {
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        }
         Ok(Response::from_parts(parts, Full::new(Bytes::from(body))))
     }
     pub async fn run() {

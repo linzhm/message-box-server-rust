@@ -199,5 +199,38 @@ The pinned app requests no application certificates and emits no known-ID
 hint. The TS test host separately adds a signed hint and repeats the same
 challenge twice. Rust reuses one synthetic submission, obtains a 55-sat
 receipt and observes 409 on explicit replay. A separate changed-price
-challenge stops the client. Configured certificate exchange, timeout recovery
-and funded settlement remain unverified.
+challenge stops the client. Configured certificate exchange and funded
+settlement remain unverified.
+
+### Lost receipt after admission
+
+Set `MESSAGEBOX_LOST_RECEIPT=1` on the companion typed client loopback
+command after rebuilding both fixtures. The Rust fixture holds back the
+signed 55-sat list response past the TS SDK deadline. The TS fixture
+withholds the completed 200 past the Rust deadline. Both senders submit
+once, repeat identical payment evidence and encounter 409 without a
+receipt. The TS replay table contains one claim. Rust keeps the original
+transaction ID for reconciliation. In both implementations the receiving
+wallet may be called before the replay claim. A funded wallet must itself
+handle repeated internalization of the same transaction.
+
+### Application and SDK boundaries at 0eb7779e
+
+The [application](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/app.ts#L233)
+passes wallet, session manager and logger to authentication. It requests
+no certificates or raw capture. The [payment mount](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/infra/message-box-server/src/compose.ts#L262)
+leaves multipart disabled. The [generic decoder](https://github.com/bsv-blockchain/ts-stack/blob/0eb7779e792bfe724a8ec5c7076c59704eccc414/packages/middleware/payment-express-middleware/src/receiverPaymentPayload.ts#L9)
+also supports text and bytes. Those payloads and optional certificate
+disclosure have no corresponding typed MessageBox route in this snapshot.
+The extra JSON and form multipart tests use opt-in middleware.
+
+### Acceptance still open
+
+- Payments. Verify the remaining priced permission, device and acknowledgement
+  routes end to end, funded wallet settlement and durable wallet reconciliation.
+  The local timeout case covers list, with no proof of real funds.
+- Messaging. Verify typed live connection, room membership, reconnect, encrypted
+  delivery, notification lifecycle, signed host discovery and multi-host routing.
+  Real push delivery and deployment dependencies require separate evidence.
+- Applications. Track PeerPay and PeerToken independently of HTTP payment
+  admission and message delivery.
