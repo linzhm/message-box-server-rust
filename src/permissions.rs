@@ -413,8 +413,20 @@ impl MessageBox {
                 .await
                 .map_err(|_| internal())?;
             if normalized.len() == 1 {
+                let mut quote = json!({"deliveryFee":delivery,"recipientFee":fee});
+                if delivery > 0
+                    && fee == 0
+                    && request.get("operatorTarget").and_then(Value::as_str) == Some("1")
+                {
+                    quote["operatorTarget"] = crate::operator_payment::quote_target(
+                        self.operator_wallet.as_deref(),
+                        sender,
+                        delivery,
+                    )
+                    .await?;
+                }
                 return Ok(
-                    json!({"status":"success","description":"Message delivery quote generated.","quote":{"deliveryFee":delivery,"recipientFee":fee}}),
+                    json!({"status":"success","description":"Message delivery quote generated.","quote":quote}),
                 );
             }
             let status = match fee {

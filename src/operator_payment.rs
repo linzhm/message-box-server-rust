@@ -28,10 +28,25 @@ pub struct Receipt {
     pub is_merge: bool,
 }
 
+/// Public, standard P2PKH output from the operator's receive-only interface.
+pub type QuoteScript<'a> =
+    Pin<Box<dyn Future<Output = Result<[u8; 25], OperatorWalletError>> + Send + 'a>>;
+
 /// A trusted embedding supplies operator transaction and output acceptance.
 /// The callback runs in a reserved message write transaction, so the wallet
 /// must use separate storage and return promptly. Acceptance must be new.
 pub trait OperatorPaymentWallet: Send + Sync {
+    /// Optional legacy quote. Use the same receiver as internalize. Never sign,
+    /// reserve funds or record a payment here. Tokens are standard Base64.
+    fn quote_script<'a>(
+        &'a self,
+        _sender: &'a Identity,
+        _prefix: &'a str,
+        _suffix: &'a str,
+    ) -> QuoteScript<'a> {
+        Box::pin(async { Err(OperatorWalletError) })
+    }
+
     fn internalize<'a>(
         &'a self,
         request: OperatorWalletRequest,
@@ -288,4 +303,35 @@ fn replay() -> ApiResponse {
         "ERR_PAYMENT_REPLAYED",
         "Payment or message already used.",
     )
+}
+
+pub(crate) async fn quote_target(
+    wallet: Option<&dyn OperatorPaymentWallet>,
+    sender: &Identity,
+    satoshis: i64,
+) -> ApiResult<Value> {
+    let unavailable = || {
+        ApiResponse::error(
+            503,
+            "ERR_OPERATOR_TARGET_UNAVAILABLE",
+            "Operator payment target unavailable.",
+        )
+    };
+    let wallet = wallet.ok_or_else(unavailable)?;
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|_| unavailable())?;
+    let prefix = STANDARD.encode(&random[..16]);
+    let suffix = STANDARD.encode(&random[16..]);
+    let script = wallet
+        .quote_script(sender, &prefix, &suffix)
+        .await
+        .map_err(|_| unavailable())?;
+    if script[..3] != [0x76, 0xa9, 0x14] || script[23..] != [0x88, 0xac] {
+        return Err(unavailable());
+    }
+    Ok(json!({
+        "satoshis": satoshis, "lockingScript": hex::encode(script),
+        "protocol":"wallet payment",
+        "paymentRemittance":{"senderIdentityKey":sender.as_str(),"derivationPrefix":prefix,"derivationSuffix":suffix}
+    }))
 }
