@@ -31,6 +31,19 @@ impl DeliveryPolicy for Pricing {
 }
 struct Synthetic(AtomicUsize, bool);
 impl OperatorPaymentWallet for Synthetic {
+    fn quote_script<'a>(&'a self, sender: &'a Identity, p: &'a str, s: &'a str) -> QuoteScript<'a> {
+        Box::pin(async move {
+            assert_eq!(sender.as_str(), key(1).identity_key().await.unwrap());
+            assert_eq!(STANDARD.decode(p).unwrap().len(), 16);
+            assert_eq!(STANDARD.decode(s).unwrap().len(), 16);
+            let mut script = [0; 25];
+            if !self.1 {
+                script[..3].copy_from_slice(&[0x76, 0xa9, 0x14]);
+                script[23..].copy_from_slice(&[0x88, 0xac]);
+            }
+            Ok(script)
+        })
+    }
     fn internalize<'a>(
         &'a self,
         r: OperatorWalletRequest,
@@ -79,7 +92,7 @@ async fn exchange(a: &Adapter<'_>, r: Request<Vec<u8>>) -> http::Response<Vec<u8
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap()
-            .post(url)
+            .request(r.method().clone(), url)
             .headers(r.headers().clone())
             .body(r.into_body())
             .send()
@@ -92,7 +105,7 @@ async fn exchange(a: &Adapter<'_>, r: Request<Vec<u8>>) -> http::Response<Vec<u8
     };
     tokio::join!(serve, send).1
 }
-async fn post(
+async fn signed_request(
     a: &Adapter<'_>,
     peer: &LocalAuthWallet,
     path: &str,
@@ -118,14 +131,20 @@ async fn post(
     assert_eq!(reply.status(), 200, "{session}");
     let your = session["initialNonce"].as_str().unwrap();
     let nonce = STANDARD.encode([1; 32]);
-    let body = body.to_string().into_bytes();
+    let (route, query) = path.split_at(path.find('?').unwrap_or(path.len()));
+    let get = route == "/permissions/quote";
+    let body = if get {
+        vec![]
+    } else {
+        body.to_string().into_bytes()
+    };
     let frame = encode_request_frame(&PreparedRequestFrame {
         request_id: [3; 32],
-        method: "POST",
-        path: Some(path),
-        query: None,
+        method: if get { "GET" } else { "POST" },
+        path: Some(route),
+        query: get.then_some(query),
         headers: &[("content-type", "application/json")],
-        body: Some(&body),
+        body: (!get).then_some(body.as_slice()),
     })
     .unwrap();
     let sig = peer
@@ -136,15 +155,21 @@ async fn post(
         )
         .await
         .unwrap();
-    let r = request(path)
-        .header("x-bsv-auth-version", "0.1")
-        .header("x-bsv-auth-identity-key", identity)
-        .header("x-bsv-auth-nonce", nonce)
-        .header("x-bsv-auth-your-nonce", your)
-        .header("x-bsv-auth-request-id", STANDARD.encode([3; 32]))
-        .header("x-bsv-auth-signature", hex::encode(sig))
-        .body(body)
-        .unwrap();
+    let r = if get {
+        Request::get(path)
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+    } else {
+        request(path)
+    }
+    .header("x-bsv-auth-version", "0.1")
+    .header("x-bsv-auth-identity-key", identity)
+    .header("x-bsv-auth-nonce", nonce)
+    .header("x-bsv-auth-your-nonce", your)
+    .header("x-bsv-auth-request-id", STANDARD.encode([3; 32]))
+    .header("x-bsv-auth-signature", hex::encode(sig))
+    .body(body)
+    .unwrap();
     let response = exchange(a, r).await;
     let result: Value = serde_json::from_slice(response.body()).unwrap();
     assert_eq!(response.status(), status, "{path} {result}");
@@ -174,11 +199,11 @@ async fn signed_operator_delivery() {
         json!(sender.identity_key().await.unwrap());
     let list = json!({"messageBox":"payment_inbox"});
     let send = "/sendMessage";
-    post(&a, &sender, send, json!({"message":body["message"]}), 400).await;
-    post(&a, &recipient, send, body.clone(), 400).await;
+    signed_request(&a, &sender, send, json!({"message":body["message"]}), 400).await;
+    signed_request(&a, &recipient, send, body.clone(), 400).await;
     assert_eq!(receiver.0.load(Ordering::SeqCst), 0);
     assert_eq!(
-        post(&a, &recipient, "/listMessages", list.clone(), 200).await["messages"],
+        signed_request(&a, &recipient, "/listMessages", list.clone(), 200).await["messages"],
         json!([])
     );
     let merged = Arc::new(Synthetic(AtomicUsize::new(0), true));
@@ -191,17 +216,17 @@ async fn signed_operator_delivery() {
     .unwrap()
     .with_operator_payment_wallet(merged.clone());
     let rejected = HttpAuthAdapter::new(&other, &server, &sessions);
-    post(&rejected, &sender, send, body.clone(), 409).await;
-    post(&rejected, &sender, send, body.clone(), 409).await;
+    signed_request(&rejected, &sender, send, body.clone(), 409).await;
+    signed_request(&rejected, &sender, send, body.clone(), 409).await;
     assert_eq!(merged.0.load(Ordering::SeqCst), 1);
     assert_eq!(
-        post(&rejected, &recipient, "/listMessages", list.clone(), 200).await["messages"],
+        signed_request(&rejected, &recipient, "/listMessages", list.clone(), 200).await["messages"],
         json!([])
     );
-    post(&a, &sender, send, body.clone(), 200).await;
-    let inbox = post(&a, &recipient, "/listMessages", list.clone(), 200).await;
+    signed_request(&a, &sender, send, body.clone(), 200).await;
+    let inbox = signed_request(&a, &recipient, "/listMessages", list.clone(), 200).await;
     assert_eq!(inbox["messages"].as_array().unwrap().len(), 1);
-    post(
+    signed_request(
         &a,
         &recipient,
         "/acknowledgeMessage",
@@ -214,10 +239,10 @@ async fn signed_operator_delivery() {
         .unwrap()
         .with_operator_payment_wallet(receiver.clone());
     let a = HttpAuthAdapter::new(&reopened, &server, &sessions);
-    post(&a, &sender, send, body.clone(), 409).await;
+    signed_request(&a, &sender, send, body.clone(), 409).await;
     let mut changed = body.clone();
     changed["message"]["messageId"] = json!("another-order");
-    post(&a, &sender, send, changed, 409).await;
+    signed_request(&a, &sender, send, changed, 409).await;
     // Replace the synthetic subject's locktime and recompute its atomic txid.
     use sha2::{Digest, Sha256};
     let mut tx: Vec<u8> = serde_json::from_value(body["payment"]["tx"].clone()).unwrap();
@@ -226,12 +251,85 @@ async fn signed_operator_delivery() {
     let id = Sha256::digest(Sha256::digest(&tx[63..158]));
     tx[4..36].copy_from_slice(&id);
     body["payment"]["tx"] = json!(tx);
-    post(&a, &sender, send, body.clone(), 409).await;
+    signed_request(&a, &sender, send, body.clone(), 409).await;
     assert_eq!(receiver.0.load(Ordering::SeqCst), 1);
     assert_eq!(
-        post(&a, &recipient, "/listMessages", list, 200).await["messages"],
+        signed_request(&a, &recipient, "/listMessages", list, 200).await["messages"],
         json!([])
     );
     body["message"]["messageBox"] = json!("free");
-    post(&a, &sender, send, json!({"message":body["message"]}), 200).await;
+    signed_request(&a, &sender, send, json!({"message":body["message"]}), 200).await;
+}
+
+#[tokio::test]
+async fn authenticated_target_is_optional_and_does_not_charge() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = SqliteAuthSessionStore::open(dir.path().join("auth"), Default::default())
+        .await
+        .unwrap();
+    let server = key(3);
+    let sender = key(1);
+    let recipient = key(2).identity_key().await.unwrap();
+    let base = format!("/permissions/quote?messageBox=payment_inbox&recipient={recipient}");
+    let path = format!("{base}&operatorTarget=1&senderIdentityKey={recipient}");
+    let app = MessageBox::open(dir.path().join("db"), Arc::new(Pricing), Limits::default())
+        .await
+        .unwrap();
+    signed_request(
+        &HttpAuthAdapter::new(&app, &server, &sessions),
+        &sender,
+        &path,
+        json!({}),
+        503,
+    )
+    .await;
+    let app = app.with_operator_payment_wallet(Arc::new(Synthetic(AtomicUsize::new(0), true)));
+    signed_request(
+        &HttpAuthAdapter::new(&app, &server, &sessions),
+        &sender,
+        &path,
+        json!({}),
+        503,
+    )
+    .await;
+    let receiver = Arc::new(Synthetic(AtomicUsize::new(0), false));
+    let app = app.with_operator_payment_wallet(receiver.clone());
+    let a = HttpAuthAdapter::new(&app, &server, &sessions);
+    assert_eq!(
+        signed_request(&a, &sender, &base, json!({}), 200).await["quote"],
+        json!({"deliveryFee":10,"recipientFee":0})
+    );
+    assert_eq!(
+        signed_request(
+            &a,
+            &sender,
+            &path.replace("payment_inbox", "free"),
+            json!({}),
+            200
+        )
+        .await["quote"],
+        json!({"deliveryFee":0,"recipientFee":0})
+    );
+    let q = signed_request(&a, &sender, &path, json!({}), 200).await;
+    let t = &q["quote"]["operatorTarget"];
+    assert_eq!(t["satoshis"], 10);
+    assert_eq!(t["lockingScript"], format!("76a914{}88ac", "00".repeat(20)));
+    assert_eq!(t["protocol"], "wallet payment");
+    let rem = &t["paymentRemittance"];
+    assert_eq!(
+        rem["senderIdentityKey"],
+        sender.identity_key().await.unwrap()
+    );
+    let other = signed_request(&a, &sender, &path, json!({}), 200).await;
+    for field in ["derivationPrefix", "derivationSuffix"] {
+        assert_eq!(
+            STANDARD.decode(rem[field].as_str().unwrap()).unwrap().len(),
+            16
+        );
+        assert_ne!(
+            rem[field],
+            other["quote"]["operatorTarget"]["paymentRemittance"][field]
+        );
+    }
+    assert_eq!(receiver.0.load(Ordering::SeqCst), 0);
 }
