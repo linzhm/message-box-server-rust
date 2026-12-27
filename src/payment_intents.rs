@@ -1,6 +1,6 @@
-//! Offline durable state for legacy message payment intents.
+//! Durable state for legacy message payment intents.
 //!
-//! This is not connected to the message route or any wallet. The caller must
+//! The caller must
 //! derive the canonical lowercase transaction ID from the verified transaction
 //! and derive the digest from an authenticated, validated request using the pinned
 //! upstream serialization, not trust a digest supplied by a client. The caller
@@ -51,6 +51,10 @@ pub struct SqlitePaymentIntentStore {
     pool: SqlitePool,
 }
 impl SqlitePaymentIntentStore {
+    pub(crate) fn from_pool(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
     /// Open a Rust-owned database file. The embedding app is responsible for
     /// using its intended durable MessageBox database and SQLite filesystem.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, sqlx::Error> {
@@ -71,6 +75,15 @@ impl SqlitePaymentIntentStore {
             .await?;
         initialize_schema(&pool).await?;
         Ok(Self { pool })
+    }
+    pub(crate) async fn reserve_order(
+        &self,
+        b: &Binding,
+        sender: &str,
+        id: &str,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query("INSERT INTO rust_operator_orders(sender,message_id,transaction_id) VALUES(?,?,?) ON CONFLICT DO NOTHING").bind(sender).bind(id).bind(&b.transaction_id).execute(&self.pool).await?;
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rust_operator_orders WHERE sender=? AND message_id=? AND transaction_id=?)").bind(sender).bind(id).bind(&b.transaction_id).fetch_one(&self.pool).await
     }
     pub async fn prepare(&self, binding: &Binding) -> Result<PreparedIntent, IntentError> {
         let now = Utc::now().timestamp_millis();
@@ -145,5 +158,6 @@ impl SqlitePaymentIntentStore {
 
 pub(crate) async fn initialize_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("CREATE TABLE IF NOT EXISTS rust_message_payment_intents (transaction_id TEXT PRIMARY KEY NOT NULL, request_digest TEXT NOT NULL, status TEXT NOT NULL, attempt_token TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL)").execute(pool).await?;
+    sqlx::query("CREATE TABLE IF NOT EXISTS rust_operator_orders(sender TEXT NOT NULL,message_id TEXT NOT NULL,transaction_id TEXT UNIQUE NOT NULL REFERENCES rust_message_payment_intents(transaction_id) ON DELETE CASCADE,PRIMARY KEY(sender,message_id))").execute(pool).await?;
     Ok(())
 }

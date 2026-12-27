@@ -2,8 +2,8 @@
 //!
 //! This is not a BRC-103 authentication implementation or a drop-in server.
 //! An embedding application must verify authentication before constructing an
-//! [`Identity`], and supply its authoritative [`DeliveryPolicy`]. No identity
-//! header, wallet, payment processing, MCAP bypass, or network listener exists.
+//! [`Identity`], and supply its authoritative [`DeliveryPolicy`]. Operator fees require an explicit
+//! trusted receiver. See [operator_payment] for the supported subset.
 
 pub mod auth_frame;
 pub mod auth_nonce;
@@ -30,6 +30,7 @@ mod http_routing;
 pub mod http_stream;
 pub mod legacy_delivery_amount;
 pub mod local_auth_wallet;
+pub mod operator_payment;
 pub mod payment_candidate;
 pub mod payment_header;
 mod payment_index;
@@ -233,6 +234,7 @@ impl ApiResponse {
 type ApiResult<T> = Result<T, ApiResponse>;
 
 pub struct MessageBox {
+    operator_wallet: Option<Arc<dyn operator_payment::OperatorPaymentWallet>>,
     pool: SqlitePool,
     policy: Arc<dyn DeliveryPolicy>,
     fee_source: server_fees::DeliveryFeeSource,
@@ -325,6 +327,7 @@ impl MessageBox {
         payment_replay::initialize_schema(&pool).await?;
         payment_intents::initialize_schema(&pool).await?;
         Ok(Self {
+            operator_wallet: None,
             pool,
             policy,
             fee_source: server_fees::DeliveryFeeSource::default(),
@@ -332,6 +335,14 @@ impl MessageBox {
             fcm: None,
             resources: None,
         })
+    }
+    /// Install a trusted operator receiver using separate wallet storage.
+    pub fn with_operator_payment_wallet(
+        mut self,
+        wallet: Arc<dyn operator_payment::OperatorPaymentWallet>,
+    ) -> Self {
+        self.operator_wallet = Some(wallet);
+        self
     }
     /// Probe only the application SQLite connection, as the upstream readiness
     /// route does. This is not a wallet, authentication or chain health check.
@@ -451,7 +462,7 @@ impl MessageBox {
             }),
         )?;
         // No payment field is ignored or reported as accepted, including null.
-        if request.get("payment").is_some() {
+        if request.get("payment").is_some() && self.operator_wallet.is_none() {
             return Err(ApiResponse::error(
                 501,
                 "ERR_PAYMENT_NOT_IMPLEMENTED",
@@ -519,13 +530,86 @@ impl MessageBox {
                     )
                 })?,
         };
-        if requires_payment || delivery_fee > 0 {
-            return Err(ApiResponse::error(
-                501,
-                "ERR_PAYMENT_NOT_IMPLEMENTED",
-                "Delivery requires payment, which is not implemented by the Rust core.",
-            ));
+        let store = payment_intents::SqlitePaymentIntentStore::from_pool(self.pool.clone());
+        let mut payment = match (&self.operator_wallet, delivery_fee, requires_payment) {
+            (Some(wallet), fee, false) if fee > 0 && message.recipients.len() == 1 => Some(
+                operator_payment::OperatorPayment::prepare(
+                    wallet.as_ref(),
+                    &store,
+                    sender,
+                    &message,
+                    request.get("payment"),
+                    fee as u64,
+                )
+                .await?,
+            ),
+            (_, 0, false) if request.get("payment").is_none() => None,
+            _ => {
+                return Err(ApiResponse::error(
+                    501,
+                    "ERR_PAYMENT_NOT_IMPLEMENTED",
+                    "Unsupported payment configuration.",
+                ));
+            }
+        };
+        let stored = self
+            .store_messages(sender, &message, payment.as_mut())
+            .await;
+        if let Some(payment) = payment {
+            payment.finish(&store, stored.is_ok()).await?;
         }
+        stored?;
+        if message.message_box == "notifications"
+            && let Some(fcm) = &self.fcm
+        {
+            let concurrency = if fcm.recipient_concurrency == -1 {
+                message.recipients.len()
+            } else {
+                usize::try_from(fcm.recipient_concurrency)
+                    .unwrap_or(usize::MAX)
+                    .min(message.recipients.len())
+            };
+            let recipients: Vec<_> = message
+                .recipients
+                .iter()
+                .cloned()
+                .zip(message.ids.iter().cloned())
+                .collect();
+            futures_util::stream::iter(recipients.into_iter().map(|(recipient, id)| async move {
+                let payload = fcm_delivery::FcmPayload {
+                    title: "New Message",
+                    message_id: &id,
+                    originator: None,
+                };
+                self.send_fcm_notification(
+                    &recipient,
+                    &payload,
+                    Some(Arc::clone(&fcm.provider)),
+                    fcm.options,
+                )
+                .await
+            }))
+            .buffer_unordered(concurrency)
+            .collect::<Vec<_>>()
+            .await;
+        }
+        let results: Vec<_> = message
+            .recipients
+            .iter()
+            .zip(&message.ids)
+            .map(|(r, id)| json!({"recipient":r,"messageId":id}))
+            .collect();
+        Ok(
+            json!({"status":"success","message":format!("Your message has been sent to {} recipient(s).",results.len()),"results":results}),
+        )
+    }
+
+    async fn store_messages(
+        &self,
+        sender: &Identity,
+        message: &Message,
+        payment: Option<&mut operator_payment::OperatorPayment<'_>>,
+    ) -> ApiResult<()> {
         let body = json!({"message":message.body}).to_string();
         let body_bytes = i64::try_from(body.len()).map_err(|_| internal("send"))?;
         let now = Utc::now();
@@ -588,50 +672,10 @@ impl MessageBox {
                 return Err(internal("send"));
             }
         }
-        tx.commit().await.map_err(|_| internal("send"))?;
-        if message.message_box == "notifications"
-            && let Some(fcm) = &self.fcm
-        {
-            let concurrency = if fcm.recipient_concurrency == -1 {
-                message.recipients.len()
-            } else {
-                usize::try_from(fcm.recipient_concurrency)
-                    .unwrap_or(usize::MAX)
-                    .min(message.recipients.len())
-            };
-            let recipients: Vec<_> = message
-                .recipients
-                .iter()
-                .cloned()
-                .zip(message.ids.iter().cloned())
-                .collect();
-            futures_util::stream::iter(recipients.into_iter().map(|(recipient, id)| async move {
-                let payload = fcm_delivery::FcmPayload {
-                    title: "New Message",
-                    message_id: &id,
-                    originator: None,
-                };
-                self.send_fcm_notification(
-                    &recipient,
-                    &payload,
-                    Some(Arc::clone(&fcm.provider)),
-                    fcm.options,
-                )
-                .await
-            }))
-            .buffer_unordered(concurrency)
-            .collect::<Vec<_>>()
-            .await;
+        if let Some(payment) = payment {
+            payment.finalize(&mut tx).await?;
         }
-        let results: Vec<_> = message
-            .recipients
-            .iter()
-            .zip(&message.ids)
-            .map(|(r, id)| json!({"recipient":r,"messageId":id}))
-            .collect();
-        Ok(
-            json!({"status":"success","message":format!("Your message has been sent to {} recipient(s).",results.len()),"results":results}),
-        )
+        tx.commit().await.map_err(|_| internal("send"))
     }
 
     async fn list(&self, identity: &Identity, request: &Value) -> ApiResult<Value> {

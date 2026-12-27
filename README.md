@@ -120,8 +120,7 @@ TS defaults: notifications 10 satoshis, inbox and payment_inbox 0, and missing
 boxes 0. It replaces the host policy's server-fee source for quotes and sends;
 separate host admission rules and recipient permissions still apply. Changes
 to existing rows persist across restarts. This is not an upstream MySQL migration
-or a fee-management API. Positive fees still return 501 on send because payment
-is not implemented. Keep the database private; selecting this mode allows an
+or a fee-management API. The standalone binary has no operator receiver and returns 501 for a positive fee. Keep the database private; selecting this mode allows an
 otherwise unconfigured box to be delivered free when no fee row exists.
 
 HTTP requests with an Origin use the fixed TS default public CORS profile: any
@@ -226,9 +225,8 @@ payment. Stored recipient permissions apply independently. `PaymentRequired`
 from either policy refuses the request with 501.
 For quotes and send admission, `DeliveryPolicy::delivery_fee` must provide an
 authoritative per-box server fee; its default implementation fails closed. A
-positive fee prevents delivery until payment support exists. Existing policy
-adapters must implement this method even for free delivery. This does not process
-or accept a payment. BRC-105 middleware is not implemented.
+positive fee requires a trusted [operator receiver](docs/OPERATOR.md). Existing policy
+adapters must implement this method even for free delivery. BRC-105 request pricing remains disabled.
 For the narrow `http_auth` adapter, the caller must cap request streams before
 buffering, provide a trusted wallet, enforce edge controls and TLS, and manage
 maintenance. Other HTTP routes and general request forms are not implemented.
