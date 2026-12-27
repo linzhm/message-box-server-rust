@@ -8,6 +8,7 @@ license-file = "LICENSE.txt"
 description = "Experimental Rust MessageBox application core; not a production-compatible server"
 
 [dependencies]
+bsv-sdk = { git = "https://github.com/b1narydt/bsv-rust-sdk", rev = "99d2313f2ede48a465aa8be1907d26d098aac8fd" }
 google-cloud-auth = { version = "=1.18.0", default-features = false }
 rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "=0.17.14"
@@ -29,7 +30,7 @@ hex = "=0.4.3"
 futures-util = "=0.3.34"
 tokio-tungstenite = "=0.24.0"
 k256 = { version = "=0.13.4", default-features = false, features = ["arithmetic", "ecdsa"] }
-serde_json = { version = "=1.0.150", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json = { version = "=1.0.151", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 serde = "=1.0.229"
 ryu-js = "=1.0.3"
 sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }

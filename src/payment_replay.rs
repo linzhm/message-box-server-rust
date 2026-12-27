@@ -1,11 +1,11 @@
-//! Standalone SQLite BRC-105 replay claims, not connected to online payment.
+//! SQLite replay claims for BRC-105 and legacy body payments.
 //!
 //! The caller supplies the database path and is responsible for the applicable
 //! payment validation. The BRC-105 header path requires a newly accepted wallet
 //! result; legacy recipient-only payments follow different upstream checks.
 //! This store does not verify payments, authenticate callers, or coordinate with a
 //! wallet or message delivery. A permanent claim can be inserted in a supplied
-//! SQLite transaction, but no legacy body-payment route invokes it.
+//! SQLite transaction alongside message delivery.
 use chrono::Utc;
 use sqlx::{
     Sqlite, SqlitePool, Transaction,
